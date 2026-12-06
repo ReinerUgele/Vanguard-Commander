@@ -103,6 +103,14 @@ class ExecResult:
         return "\n".join(parts) if parts else "(keine Ausgabe)"
 
 
+def _rmdir_empty(backend, paths: list[str]) -> None:
+    """Nur LEERE Ordner entfernen (rmdir verweigert alles andere) – tiefste zuerst, in Häppchen."""
+    paths = [p for p in paths if p and not protocol.delete_problem(p)]
+    for i in range(0, len(paths), 200):
+        chunk = " ".join(shlex.quote(p) for p in paths[i:i + 200])
+        backend.exec(f"rmdir -- {chunk} 2>/dev/null; true", timeout=120)
+
+
 class _Changed(Exception):
     """Quelle hat sich seit der Teildatei geändert – ohne Fortsetzen neu beginnen."""
 
@@ -275,6 +283,14 @@ class DaemonBackend:
     def reconnect(self) -> None:
         self.conn.reconnect()
 
+    def remove_file(self, path: str) -> None:
+        if problem := protocol.delete_problem(path):
+            raise BackendError(problem)
+        self._call("DELETE", {"paths": [path]}, wait=120)
+
+    def remove_empty_dirs(self, paths: list[str]) -> None:
+        _rmdir_empty(self, paths)
+
     @property
     def can_resume(self) -> bool:
         return "resume" in (self.info.get("features") or [])
@@ -424,6 +440,19 @@ class SshBackend:
 
     def reconnect(self) -> None:
         self.conn.reconnect()
+
+    def remove_file(self, path: str) -> None:
+        if problem := protocol.delete_problem(path):
+            raise BackendError(problem)
+        sftp, owned = self._xfer_sftp()
+        try:
+            sftp.remove(path)
+        finally:
+            if owned:
+                _close_sftp(sftp)
+
+    def remove_empty_dirs(self, paths: list[str]) -> None:
+        _rmdir_empty(self, paths)
 
     # --- Sammelsitzung: viele Dateien über EINE SFTP-Sitzung je Thread (spart den Aufbau pro Datei) ------
     def batch(self):

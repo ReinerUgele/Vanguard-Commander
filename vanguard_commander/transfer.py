@@ -24,6 +24,7 @@ Regeln:
 from __future__ import annotations
 
 import hashlib
+import os
 import posixpath
 import threading
 import time
@@ -38,8 +39,14 @@ MTIME_SLACK = 2.0
 RECONNECT_WAITS = (3, 10, 30)       # Sekunden vor dem 1./2./3. Neuverbinden nach einem Verbindungsabbruch
 
 
+class MoveError(Exception):
+    """Datei ist am Ziel, nur das Löschen der Quelle hat nicht geklappt – nicht erneut übertragen."""
+
+
 def _connectionish(exc: BaseException) -> bool:
     """Sieht nach Verbindungsproblem aus (nicht nach „Datei fehlt“ oder „keine Rechte“)?"""
+    if isinstance(exc, MoveError):
+        return False
     if isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError)):
         return False
     if isinstance(exc, (EOFError, ConnectionError, TimeoutError, OSError)):
@@ -217,7 +224,9 @@ def _batch(backend):
 
 
 # ============================================================================ Hochladen
-def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = False) -> dict:
+def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = False, move: bool = False) -> dict:
+    """move=True: jede lokale Datei wird gelöscht, sobald sie vollständig auf dem Server ist; danach leere
+    Quellordner. Übersprungene (schon vorhandene) Dateien bleiben liegen."""
     task.progress.emit(("text", "Lese lokale Dateien …"))
     dirs, files = [], []
     for p in items:
@@ -259,12 +268,33 @@ def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = F
         except Exception as exc:  # noqa: BLE001
             errors.append(f"Ordner {d}: {exc}")
 
+    moved = [0]
+    mlock = threading.Lock()
+
     def one(f, on_bytes, cancelled) -> bool:
-        return bool(backend.push_file(f["local"], f["remote"], on_bytes, cancelled, mtime=f["mtime"]))
+        resumed = bool(backend.push_file(f["local"], f["remote"], on_bytes, cancelled, mtime=f["mtime"]))
+        if move:
+            try:
+                os.remove(f["local"])
+            except OSError as exc:
+                raise MoveError(f"übertragen, aber Quelle nicht gelöscht: {exc}") from exc
+            with mlock:
+                moved[0] += 1
+        return resumed
 
     errs, resumed = _run(files, task, total, one, _batch(backend), backend)
+    if move:
+        local_dirs = []
+        for p in items:
+            if p.is_dir():
+                local_dirs += [d for d in p.rglob("*") if d.is_dir()] + [p]
+        for d in sorted(local_dirs, key=lambda x: len(x.parts), reverse=True):
+            try:
+                d.rmdir()                  # nur leere Ordner – übersprungene Dateien halten ihren Ordner
+            except OSError:
+                pass
     return {"count": len(files), "skipped": skipped, "resumed": resumed, "errors": errors + errs,
-            "cancelled": task.cancelled()}
+            "cancelled": task.cancelled(), "moved": moved[0]}
 
 
 def remote_index(backend, rdest: str, dir_names: list[str]) -> dict[str, tuple[int, float | None]]:
@@ -294,14 +324,19 @@ def remote_index(backend, rdest: str, dir_names: list[str]) -> dict[str, tuple[i
 
 
 # ============================================================================ Herunterladen
-def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same: bool = False) -> dict:
+def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same: bool = False,
+                 move: bool = False) -> dict:
+    """move=True: jede Server-Datei wird gelöscht, sobald sie vollständig hier ist; danach leere Ordner."""
     files, dirs = [], []
+    remote_dirs: list[str] = []
     for e in entries:
         if e["dir"]:
             task.progress.emit(("text", f"Lese Ordner {e['full']} …"))
             f, d = backend.scan(e["full"])
             files += f
             dirs += d
+            parent = posixpath.dirname(e["full"].rstrip("/"))
+            remote_dirs += [posixpath.join(parent, rel) for rel in d]
         else:
             files.append({"full": e["full"], "rel": e["name"], "size": e.get("size", 0), "mtime": e.get("mtime")})
     for d in dirs:
@@ -324,10 +359,26 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
     total = sum(f["size"] for f in plan)
     task.progress.emit(("plan", len(plan), total, skipped))
 
+    moved = [0]
+    mlock = threading.Lock()
+
     def one(f, on_bytes, cancelled) -> bool:
-        return bool(backend.pull_file(f["remote"], f["local"], on_bytes, cancelled,
-                                      size=f["size"], mtime=f["mtime"]))
+        resumed = bool(backend.pull_file(f["remote"], f["local"], on_bytes, cancelled,
+                                         size=f["size"], mtime=f["mtime"]))
+        if move:
+            try:
+                backend.remove_file(f["remote"])
+            except Exception as exc:  # noqa: BLE001
+                raise MoveError(f"übertragen, aber auf dem Server nicht gelöscht: {exc}") from exc
+            with mlock:
+                moved[0] += 1
+        return resumed
 
     errors, resumed = _run(plan, task, total, one, _batch(backend), backend)
+    if move and remote_dirs:
+        try:
+            backend.remove_empty_dirs(sorted(set(remote_dirs), key=lambda d: d.count("/"), reverse=True))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Leere Ordner auf dem Server nicht entfernt: {exc}")
     return {"count": len(plan), "skipped": skipped, "resumed": resumed, "errors": errors,
-            "cancelled": task.cancelled()}
+            "cancelled": task.cancelled(), "moved": moved[0]}

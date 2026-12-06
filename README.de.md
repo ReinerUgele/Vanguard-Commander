@@ -128,6 +128,13 @@ bleibt ab 8 MB eine versteckte Teildatei liegen – beim nächsten Mal geht es d
 Geschwindigkeit, Restzeit und Dauer. Kleine Dateien laufen zu dritt gleichzeitig, große nacheinander.
 Datum und Uhrzeit der Dateien bleiben erhalten.
 
+**Verschieben:** Rechtsklick → „Verschieben“, **Umschalt+F6** oder mit gedrückter **Umschalt-Taste ziehen**.
+Die Quelle wird je Datei erst gelöscht, wenn sie vollständig angekommen ist.
+
+**Auf dem Server kopieren/verschieben:** Auf der Server-Seite **Strg+X** (ausschneiden) oder **Strg+C** (kopieren),
+in den Zielordner wechseln, **Strg+V**. Das erledigt der Server selbst – nichts läuft durchs Netz. Verschieben auf
+derselben Platte ist sofort fertig, beim Kopieren zeigt das Fenster Fortschritt und Restzeit.
+
 ## NAS-Geräte
 
 Ein NAS mit SSH lässt sich wie ein Server verwalten – ohne Docker, der Daemon bleibt aus. Am einfachsten über

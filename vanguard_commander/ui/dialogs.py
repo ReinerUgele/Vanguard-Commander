@@ -316,6 +316,8 @@ class TransferDialog(QDialog):
         kind = info[0]
         if kind == "plan":
             _, files, total, skipped = info
+            if self.bar.maximum() == 0 and total > 0:
+                self.bar.setRange(0, 1000)           # Größe bekannt: vom „läuft“-Balken auf Prozent
             self._plan = f"{files} Datei(en), {fmt_bytes(total)}"
             if skipped:
                 self._plan += f" · {skipped} übersprungen (schon vorhanden)"

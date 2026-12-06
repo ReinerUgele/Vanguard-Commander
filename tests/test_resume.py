@@ -7,6 +7,7 @@ SSH-Teil: echter SFTP-Server (paramiko) auf localhost. Daemon-Teil: echter Daemo
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import subprocess
@@ -25,6 +26,7 @@ from vanguard_commander.backends import BackendError, DaemonBackend, SshBackend 
 from vanguard_commander.protocol import DaemonError  # noqa: E402
 
 MB = 1024 * 1024
+logging.getLogger("paramiko").setLevel(logging.CRITICAL)   # gewollte Abbrüche nicht als Fehler loggen
 
 
 class FakeSignal:
@@ -200,6 +202,76 @@ class SshResumeTest(unittest.TestCase):
         self.assertEqual((self.srv_root / "abbruch" / "a.bin").read_bytes(), big)
 
 
+class SshMoveTest(unittest.TestCase):
+    def setUp(self):
+        from sftp_stub import StubServer
+        self.tmp = Path(tempfile.mkdtemp(prefix="vg-mv-"))
+        self.srv = self.tmp / "server"
+        self.srv.mkdir()
+        self.server = StubServer(str(self.srv))
+        client = self.server.client()
+        self.cmds = []
+        cmds = self.cmds
+
+        class Conn:
+            profile = {"ssh_user": "tester"}
+            open_sftp = client.open_sftp
+
+            def exec(self, cmd, timeout=120, stdin_data=None):
+                cmds.append(cmd)
+                return 0, "", ""
+
+        self.client = client
+        self.backend = SshBackend(Conn())
+
+    def tearDown(self):
+        self.client.close()
+        self.server.close()
+
+    def test_upload_move_deletes_sources_and_empty_dirs(self):
+        src = self.tmp / "ordner"
+        (src / "unter").mkdir(parents=True)
+        for i in range(12):
+            (src / ("unter" if i % 3 else "") / f"d{i}.bin").write_bytes(os.urandom(5000 + i))
+        expected = {p.relative_to(src): p.read_bytes() for p in src.rglob("*") if p.is_file()}
+        res = transfer.upload_job(self.backend, [src], "/", FakeTask(), move=True)
+        self.assertEqual((res["errors"], res["moved"]), ([], 12))
+        self.assertFalse(src.exists(), "leere Quellordner müssen weg sein")
+        for rel, data in expected.items():
+            self.assertEqual((self.srv / "ordner" / rel).read_bytes(), data)
+
+    def test_upload_move_keeps_skipped(self):
+        src = self.tmp / "teil"
+        src.mkdir()
+        (src / "schon_da.txt").write_text("gleich")
+        (src / "neu.txt").write_text("neu")
+        (self.srv / "teil").mkdir()
+        transfer.upload_job(self.backend, [src / "schon_da.txt"], "/teil", FakeTask())   # liegt schon am Ziel
+        res = transfer.upload_job(self.backend, [src], "/", FakeTask(), skip_same=True, move=True)
+        self.assertEqual((res["skipped"], res["moved"]), (1, 1))
+        self.assertTrue((src / "schon_da.txt").exists(), "übersprungene Quelle bleibt")
+        self.assertFalse((src / "neu.txt").exists())
+
+    def test_download_move(self):
+        base = self.srv / "daten" / "fotos"
+        (base / "a").mkdir(parents=True)
+        for i in range(8):
+            (base / ("a" if i % 2 else "") / f"b{i}.tif").write_bytes(os.urandom(3000))
+        dst = self.tmp / "hier"
+        dst.mkdir()
+        res = transfer.download_job(self.backend, [{"full": "/daten/fotos", "name": "fotos", "dir": True}], dst,
+                                    FakeTask(), move=True)
+        self.assertEqual((res["errors"], res["moved"]), ([], 8))
+        self.assertEqual(len(list((dst / "fotos").rglob("*.tif"))), 8)
+        self.assertEqual(list(base.rglob("*.tif")), [])
+        rm = [c for c in self.cmds if c.startswith("rmdir")]
+        self.assertEqual(rm, ["rmdir -- /daten/fotos/a /daten/fotos 2>/dev/null; true"])
+
+    def test_move_refuses_system_paths(self):
+        with self.assertRaises(BackendError):
+            self.backend.remove_file("/etc/passwd")
+
+
 class DropTask(FakeTask):
     """Kappt nach ``after`` Bytes einmal alle Verbindungen des Test-Servers (simulierter Abbruch)."""
 
@@ -371,6 +443,40 @@ class DaemonResumeTest(unittest.TestCase):
         st = remote.stat()
         self.assertFalse(self.backend.pull_file(str(remote), dst2, size=st.st_size, mtime=int(st.st_mtime)))
         self.assertEqual(dst2.read_bytes(), new)
+
+    def test_server_copy_and_move(self):
+        from vanguard_commander import servercopy
+        src = self.work / "quelle"
+        (src / "tief").mkdir(parents=True)
+        (src / "tief" / "x.bin").write_bytes(os.urandom(3 * MB))
+        (src / "y.txt").write_text("hallo")
+        ziel = self.work / "ziel"
+        ziel.mkdir()
+        task = FakeTask()
+        res = servercopy.paste_job(self.backend, [str(src)], str(ziel), task, move=False)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((ziel / "quelle" / "tief" / "x.bin").read_bytes(), (src / "tief" / "x.bin").read_bytes())
+        self.assertTrue(src.exists())
+        self.assertTrue(any(v[0] == "plan" for v in task.progress.seen))
+        # verschieben auf derselben Platte: sofort
+        ziel2 = self.work / "ziel2"
+        ziel2.mkdir()
+        res = servercopy.paste_job(self.backend, [str(src)], str(ziel2), FakeTask(), move=True)
+        self.assertTrue(res["ok"] and res["instant"], res)
+        self.assertFalse(src.exists())
+        self.assertEqual((ziel2 / "quelle" / "y.txt").read_text(), "hallo")
+        # Unsinn wird abgewiesen
+        for sources, dest in (([str(ziel2 / "quelle")], str(ziel2)),
+                              ([str(ziel2)], str(ziel2 / "quelle")),
+                              (["/etc"], str(ziel))):
+            with self.assertRaises(servercopy.PasteError, msg=(sources, dest)):
+                servercopy.check_paste(sources, dest, move=True)
+
+    def test_server_copy_cancel_kills_process(self):
+        from vanguard_commander import servercopy
+        cmd = servercopy.paste_command(["/x y"], "/z", False, False, "/tmp/p.pid")
+        self.assertIn("exec cp -a -- '/x y' /z/", cmd)
+        self.assertIn("echo $$ > /tmp/p.pid", cmd)
 
     def test_scan_has_mtime(self):
         d = self.work / "scan"

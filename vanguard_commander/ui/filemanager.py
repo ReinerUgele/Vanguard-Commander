@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QFile, QMimeData, QStandardPaths, QStorageInfo, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDrag
+from PyQt6.QtGui import QColor, QDrag, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from .. import protocol
 from .. import search as fsearch
+from ..servercopy import PasteError, check_paste, paste_job
 from ..transfer import download_job, fmt_duration, upload_job
 from ..presets import groups_in_order
 from .dialogs import FileEditorDialog, TransferDialog
@@ -163,6 +164,7 @@ class FileManagerTab(QWidget):
         self._search: dict[bool, dict | None] = {False: None, True: None}     # aktive Suche je Seite
         self._search_task: dict[bool, object] = {False: None, True: None}
         self._pending_select: dict[bool, str] = {False: "", True: ""}         # nach dem Laden markieren
+        self._clip: dict | None = None        # Server-Zwischenablage (Strg+X / Strg+C → Strg+V)
         self._build()
         self.refresh_local()
 
@@ -233,6 +235,13 @@ class FileManagerTab(QWidget):
         vr.addLayout(self._search_row(True))
         self.r_table = self._table(["Name", "Größe", "Geändert", "Rechte", "Besitzer"], remote=True)
         vr.addWidget(self.r_table)
+        self.r_clip = QLabel("")
+        self.r_clip.setVisible(False)
+        self.r_clip.setStyleSheet(f"color: {YELLOW}; padding: 2px 4px;")
+        self.r_clip.setToolTip("Server-Zwischenablage: im Zielordner Strg+V (oder Rechtsklick → Einfügen).\n"
+                               "Die Daten bleiben dabei auf dem Server – nichts läuft durchs Netz.")
+        self.r_clip.linkActivated.connect(lambda _l: self.clear_clip())
+        vr.addWidget(self.r_clip)
         br = QHBoxLayout()
         br.addWidget(button("📄 Neue Datei", lambda: self.create_file(True), tip="Neue leere Datei auf dem Server "
                             "anlegen und im Editor öffnen (Umschalt+F4)"))
@@ -339,6 +348,8 @@ class FileManagerTab(QWidget):
                 self.upload()                             # Strg+→: links -> Server
             elif ctrl and k == K.Key_Left.value:
                 self.download()                           # Strg+←: Server -> links
+            elif k == K.Key_F6.value and shift:
+                self.download(move=True) if remote else self.upload(move=True)   # Umschalt+F6: verschieben
             elif k == K.Key_F6.value:
                 self.download() if remote else self.upload()
             elif k == K.Key_F7.value:
@@ -348,6 +359,12 @@ class FileManagerTab(QWidget):
                 (self.r_path if remote else self.l_path).selectAll()
             elif ctrl and k == K.Key_F.value:
                 (self.r_filter if remote else self.l_filter).setFocus()
+            elif remote and ctrl and not shift and k == K.Key_X.value:
+                self.clip_remote(move=True)
+            elif remote and ctrl and not shift and k == K.Key_C.value:
+                self.clip_remote(move=False)
+            elif remote and ctrl and not shift and k == K.Key_V.value:
+                self.paste_remote()
             elif ctrl and shift and k == K.Key_C.value:
                 sel = self._selected(remote)
                 if sel:
@@ -414,10 +431,12 @@ class FileManagerTab(QWidget):
             if remote:
                 items = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
                 # erst nach dem Ablegen weiterarbeiten – Dialoge während des Ziehens sind unter Windows heikel
-                QTimer.singleShot(0, lambda: self.upload(items, target))
+                move = bool(QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+                QTimer.singleShot(0, lambda: self.upload(items, target, move=move))
             else:
                 entries = json.loads(bytes(mime.data(MIME_REMOTE)).decode("utf-8"))
-                QTimer.singleShot(0, lambda: self.download(entries, Path(target) if target else None))
+                move = bool(QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+                QTimer.singleShot(0, lambda: self.download(entries, Path(target) if target else None, move=move))
 
         t.startDrag = start_drag
         t.dragEnterEvent = drag_enter
@@ -625,6 +644,7 @@ class FileManagerTab(QWidget):
 
     def on_disconnected(self):
         self._leave_search(True)
+        self.clear_clip()
         self.r_table.setRowCount(0)
         self.r_status.setText("")
         self.rebuild_sidebar()
@@ -897,8 +917,13 @@ class FileManagerTab(QWidget):
         if sel:
             if remote:
                 m.addAction(f"⬅️ Herunterladen ({len(sel)})\t{MOD}+←", lambda: self.download())
+                m.addAction(f"⬅️ Verschieben nach lokal ({len(sel)})\tUmschalt+F6", lambda: self.download(move=True))
+                m.addSeparator()
+                m.addAction(f"✂️ Ausschneiden ({len(sel)})\t{MOD}+X", lambda: self.clip_remote(move=True))
+                m.addAction(f"📋 Kopieren ({len(sel)})\t{MOD}+C", lambda: self.clip_remote(move=False))
             else:
                 m.addAction(f"➡️ Hochladen ({len(sel)})\t{MOD}+→", lambda: self.upload())
+                m.addAction(f"➡️ Verschieben auf den Server ({len(sel)})\tUmschalt+F6", lambda: self.upload(move=True))
             if len(sel) == 1 and not sel[0]["dir"]:
                 m.addAction("📝 Im Editor öffnen", lambda: self.edit_file(remote, sel[0]))
             if len(sel) == 1:
@@ -906,6 +931,11 @@ class FileManagerTab(QWidget):
                 m.addAction(f"📋 Pfad kopieren ({MOD}+Umschalt+C)", lambda: self._copy_path(sel[0]["full"]))
             m.addSeparator()
             m.addAction("🗑️ Löschen" if remote else "🗑️ In den Papierkorb", lambda: self.delete(remote))
+            m.addSeparator()
+        if remote and self._clip:
+            verb = "verschieben" if self._clip["move"] else "kopieren"
+            m.addAction(f"📥 Einfügen – {len(self._clip['paths'])} Element(e) hierher {verb}\t{MOD}+V",
+                        self.paste_remote)
             m.addSeparator()
         m.addAction("📄 Neue Datei …", lambda: self.create_file(remote))
         m.addAction("📁 Neuer Ordner …", lambda: self.make_dir(remote))
@@ -1051,7 +1081,7 @@ class FileManagerTab(QWidget):
                 == QMessageBox.StandardButton.Yes:
             self.main.run_cmd(cmd, as_root=True, on_done=lambda *_: self.refresh_remote())
 
-    def upload(self, items: list[Path] | None = None, dest: str | None = None):
+    def upload(self, items: list[Path] | None = None, dest: str | None = None, move: bool = False):
         b = self._need_backend()
         if items is None:
             items = [Path(d["full"]) for d in self._selected(False)]
@@ -1059,38 +1089,54 @@ class FileManagerTab(QWidget):
         if not b or not items:
             return
         dest = dest or self.remote_path
-        skip_same = False
-        if dest == self.remote_path:
-            conflicts = [p.name for p in items if p.name in self._remote_entries]
-            if conflicts:
-                choice = self._ask_overwrite("Hochladen", dest, conflicts)
-                if choice is None:
-                    return
-                skip_same = choice
-        else:
-            choice = self._ask_overwrite("Hochladen", dest, [], count=len(items))
+        title = "Verschieben → Server" if move else "Hochladen"
+        conflicts = [p.name for p in items if p.name in self._remote_entries] if dest == self.remote_path else []
+        if conflicts or dest != self.remote_path:
+            choice = self._ask_overwrite(title, dest, conflicts, count=len(items), move=move)
             if choice is None:
                 return
             skip_same = choice
-        self._transfer("Hochladen", upload_job, b, items, dest, skip_same=skip_same, after=self.refresh_remote)
+        else:
+            skip_same = False
+            if move and not self._confirm_move(len(items), dest, to_server=True):
+                return
+        self._transfer(title, upload_job, b, items, dest, skip_same=skip_same, move=move,
+                       after=(lambda: (self.refresh_remote(), self.refresh_local())) if move else self.refresh_remote)
 
-    def download(self, entries: list[dict] | None = None, dest: Path | None = None):
+    def download(self, entries: list[dict] | None = None, dest: Path | None = None, move: bool = False):
         b = self._need_backend()
         if entries is None:
             entries = self._selected(True)
         if not b or not entries:
             return
+        if move:
+            problems = [p for p in (protocol.delete_problem(e["full"]) for e in entries) if p]
+            if problems:
+                QMessageBox.warning(self, "Verschieben gesperrt", "\n".join(problems).replace("gelöscht", "verschoben"))
+                return
         dest = Path(dest or self.local_path)
+        title = "Verschieben → lokal" if move else "Herunterladen"
         conflicts = [e["name"] for e in entries if (dest / e["name"]).exists()]
         skip_same = False
         if conflicts:
-            choice = self._ask_overwrite("Herunterladen", str(dest), conflicts)
+            choice = self._ask_overwrite(title, str(dest), conflicts, move=move)
             if choice is None:
                 return
             skip_same = choice
-        self._transfer("Herunterladen", download_job, b, entries, dest, skip_same=skip_same, after=self.refresh_local)
+        elif move and not self._confirm_move(len(entries), str(dest), to_server=False):
+            return
+        self._transfer(title, download_job, b, entries, dest, skip_same=skip_same, move=move,
+                       after=(lambda: (self.refresh_local(), self.refresh_remote())) if move else self.refresh_local)
 
-    def _ask_overwrite(self, title: str, dest: str, conflicts: list[str], count: int = 0) -> bool | None:
+    def _confirm_move(self, count: int, dest: str, to_server: bool) -> bool:
+        where = "lokal (endgültig, nicht in den Papierkorb)" if to_server else "auf dem Server (endgültig)"
+        return QMessageBox.question(
+            self, "Verschieben", f"{count} Element(e) nach {self.main.masker.text(dest)} verschieben?\n\n"
+            f"Jede Datei wird {where} gelöscht, sobald sie vollständig angekommen ist. Bricht etwas ab, "
+            "bleibt die Quelle erhalten.") == QMessageBox.StandardButton.Yes
+
+    def _ask_overwrite(self, title: str, dest: str, conflicts: list[str], count: int = 0,
+                       move: bool = False) -> bool | None:
         """True = nur neue/geänderte, False = alle ersetzen, None = abbrechen."""
         box = QMessageBox(self)
         box.setWindowTitle(title)
@@ -1101,8 +1147,12 @@ class FileManagerTab(QWidget):
             box.setText(f"Existiert schon in {self.main.masker.text(dest)}:\n\n{lst}")
         else:
             box.setText(f"{count} Element(e) nach {self.main.masker.text(dest)} übertragen?")
-        box.setInformativeText("„Nur neue und geänderte“ überspringt Dateien, die am Ziel schon gleich groß und "
-                               "nicht älter sind – damit geht ein abgebrochener Ordner dort weiter, wo er war.")
+        info = ("„Nur neue und geänderte“ überspringt Dateien, die am Ziel schon gleich groß und nicht älter "
+                "sind – damit geht ein abgebrochener Ordner dort weiter, wo er war.")
+        if move:
+            info += ("\n\nVERSCHIEBEN: Jede übertragene Datei wird an der Quelle endgültig gelöscht, sobald sie "
+                     "vollständig angekommen ist. Übersprungene Dateien bleiben an der Quelle liegen.")
+        box.setInformativeText(info)
         smart = box.addButton("Nur neue und geänderte", QMessageBox.ButtonRole.AcceptRole)
         allb = box.addButton("Alle ersetzen", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
@@ -1114,6 +1164,107 @@ class FileManagerTab(QWidget):
         if clicked is allb:
             return False
         return None
+
+    # --- Server-Zwischenablage: Kopieren/Verschieben auf dem Server selbst ---------------------------------
+    def clip_remote(self, move: bool):
+        sel = self._selected(True)
+        if not sel or self.main.backend is None:
+            return
+        if move:
+            problems = [p for p in (protocol.delete_problem(d["full"]) for d in sel) if p]
+            if problems:
+                QMessageBox.warning(self, "Ausschneiden", "\n".join(problems).replace("gelöscht", "verschoben"))
+                return
+        self._clip = {"move": move, "paths": [d["full"] for d in sel], "names": [d["name"] for d in sel],
+                      "profile": self.main.current_profile_name()}
+        self._show_clip()
+
+    def clear_clip(self):
+        self._clip = None
+        self._show_clip()
+
+    def _show_clip(self):
+        c = self._clip
+        if not c:
+            self.r_clip.setVisible(False)
+            return
+        what = c["names"][0] if len(c["names"]) == 1 else f"{len(c['names'])} Elemente"
+        icon, verb = ("✂️", "ausgeschnitten") if c["move"] else ("📋", "kopiert")
+        self.r_clip.setText(self.main.masker.text(f"{icon} {what} {verb} – im Zielordner {MOD}+V ") +
+                            "· <a href='x' style='color:#5c6370;'>verwerfen</a>")
+        self.r_clip.setVisible(True)
+
+    def paste_remote(self):
+        c = self._clip
+        if not c:
+            QMessageBox.information(self, "Einfügen", f"Zuerst auf der Server-Seite Dateien mit {MOD}+X "
+                                    f"(verschieben) oder {MOD}+C (kopieren) merken.")
+            return
+        if c["profile"] != self.main.current_profile_name():
+            QMessageBox.warning(self, "Einfügen", "Die gemerkten Dateien gehören zu einem anderen Server. "
+                                "Einfügen geht nur auf demselben Server.")
+            return
+        b = self._need_backend()
+        if not b:
+            return
+        dest = self.remote_path
+        try:
+            check_paste(c["paths"], dest, c["move"])
+        except PasteError as exc:
+            QMessageBox.warning(self, "Einfügen", self.main.masker.text(str(exc)))
+            return
+        conflicts = [n for n in c["names"] if n in self._remote_entries]
+        overwrite = False
+        if conflicts:
+            lst = "\n".join(f"• {n}" for n in conflicts[:8]) + (f"\n… und {len(conflicts) - 8} weitere"
+                                                               if len(conflicts) > 8 else "")
+            if QMessageBox.warning(self, "Ersetzen?", self.main.masker.text(
+                    f"Existiert schon in {dest}:\n\n{lst}\n\nErsetzen? (Gleichnamige Dateien werden überschrieben, "
+                    "Ordner zusammengeführt.)"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            overwrite = True
+        move = c["move"]
+        title = "Verschieben auf dem Server" if move else "Kopieren auf dem Server"
+        dlg = TransferDialog(self, title)
+        dlg.bar.setRange(0, 0)                       # bis die Größe bekannt ist: „läuft“
+        self.main.transfers_running = getattr(self.main, "transfers_running", 0) + 1
+        paths = list(c["paths"])
+
+        def finished():
+            self.main.transfers_running = max(0, getattr(self.main, "transfers_running", 1) - 1)
+            dlg.accept()
+            self.refresh_remote()
+
+        def done(res):
+            finished()
+            n = len(paths)
+            if res.get("cancelled"):
+                msg = f"{title}: abgebrochen"
+                if not move:
+                    msg += f" – im Ziel {dest} kann eine unvollständige Kopie liegen"
+                self.main.log(msg, error=True)
+                QMessageBox.information(self, title, self.main.masker.text(msg + "."))
+            elif res.get("ok"):
+                how = " (sofort – gleiche Platte)" if res.get("instant") else ""
+                self.main.log(f"{title}: {n} Element(e) → {dest}{how} · Dauer {fmt_duration(dlg.elapsed())} ✔")
+                if move:
+                    self.clear_clip()
+            else:
+                out = res.get("output") or f"Rückgabewert {res.get('rc')}"
+                self.main.log(f"{title} fehlgeschlagen:\n{out}", error=True)
+                QMessageBox.warning(self, title, self.main.masker.text(out[-2000:]))
+
+        def fail(exc):
+            finished()
+            self.main.log(f"{title}: {exc}", error=True)
+            QMessageBox.warning(self, title, self.main.masker.text(str(exc)))
+
+        task = self.main.tasks.run(paste_job, b, paths, dest, with_task=True, move=move, overwrite=overwrite,
+                                   on_ok=done, on_fail=fail, on_progress=dlg.on_progress)
+        dlg.cancel_requested.connect(task.cancel)
+        dlg.exec()
 
     def _transfer(self, title, job, *args, after, **kwargs):
         dlg = TransferDialog(self, title)
@@ -1130,6 +1281,8 @@ class FileManagerTab(QWidget):
                 extra.append(f"{res['skipped']} übersprungen (schon vorhanden)")
             if res.get("resumed"):
                 extra.append(f"{res['resumed']} fortgesetzt")
+            if res.get("moved"):
+                extra.append(f"{res['moved']} an der Quelle gelöscht")
             msg = f"{title}: {res['count']} Datei(en)" + (f" · {', '.join(extra)}" if extra else "") + \
                 f" · Dauer {fmt_duration(dlg.elapsed())}" + (" – abgebrochen" if res["cancelled"] else "")
             if res["errors"]:

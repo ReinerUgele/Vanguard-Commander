@@ -16,6 +16,11 @@ All changes since 6.2.0 Beta 2 (an earlier build of this state was published bri
 * New: **automatic reconnect during transfers** – if the SSH connection drops, the transfer waits and reconnects
   (up to 3 tries: after 3, 10 and 30 s) and continues with the same file (partial files make this lossless).
   If reconnecting fails, all workers stop at once with one clear message instead of failing every remaining file
+* New: **move** between local and server – context menu "Verschieben", Shift+F6, or drag with Shift held. Each
+  source file is deleted only after it arrived completely; skipped files stay; empty source folders are removed
+* New: **copy and move on the server itself** – Ctrl+X / Ctrl+C on the server side, go to the target folder,
+  Ctrl+V. The server does it with `cp -a` / `mv` (no data over the network); moving on the same disk is instant.
+  Copy progress and remaining time via `du`, can be cancelled. Works on NAS devices (BusyBox) too
 * New: **minimize during transfers** – "🗕 Minimieren" in the transfer window (or its minimize button) puts the
   whole Commander into the taskbar while copying continues. The taskbar title shows the progress ("37 % · Hochladen"),
   and the taskbar entry flashes when the transfer is done

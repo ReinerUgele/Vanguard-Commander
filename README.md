@@ -35,6 +35,8 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   that keeps owner, permissions, symlinks and line endings; protection against deleting system directories
 * **Transfers** that resume after an interruption, "only new and changed files", time estimate, small files in
   parallel, file dates kept
+* **Move** between local and server (Shift+F6, Shift-drag) and **copy/move on the server itself** with
+  Ctrl+X / Ctrl+C / Ctrl+V – the server does the work, nothing goes over the network
 * **Search in all subfolders** – local and on the server (from the current folder or everywhere), wildcards like
   `*.py`, works on NAS devices with BusyBox too
 * **Docker** – containers with start/stop/restart, logs, **live logs**, image pull
