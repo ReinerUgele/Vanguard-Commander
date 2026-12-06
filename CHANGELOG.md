@@ -11,6 +11,9 @@
   and download, so the comparison is exact
 * New: **time estimate** in the transfer window (speed over the last 10 s, "noch ca. 12 min" / "1 h 05 min",
   elapsed time, resumed amount)
+* New: **automatic reconnect during transfers** – if the SSH connection drops, the transfer waits and reconnects
+  (up to 3 tries: after 3, 10 and 30 s) and continues with the same file (partial files make this lossless).
+  If reconnecting fails, all workers stop at once with one clear message instead of failing every remaining file
 * Faster: small files (< 16 MB) are transferred 3 at a time, large files one after another (parallel large files
   would only make an HDD seek); one SFTP session per worker instead of one per file; larger SSH window and read-ahead
 * New: **search in all subfolders** – type a name in the filter field and press Enter (or click "Suchen").
