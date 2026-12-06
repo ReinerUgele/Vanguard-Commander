@@ -1,6 +1,8 @@
 # Changelog
 
-## 6.2.0 Beta 3
+## 6.3.0 Beta 1
+
+All changes since 6.2.0 Beta 2 (an earlier build of this state was published briefly as 6.2.0 Beta 3).
 
 * New: **resume interrupted transfers** – a cancelled or broken upload/download keeps a hidden partial file
   (from 8 MB on) and continues from there next time. The partial name contains a key of the source's path, size and
@@ -14,6 +16,9 @@
 * New: **automatic reconnect during transfers** – if the SSH connection drops, the transfer waits and reconnects
   (up to 3 tries: after 3, 10 and 30 s) and continues with the same file (partial files make this lossless).
   If reconnecting fails, all workers stop at once with one clear message instead of failing every remaining file
+* New: **minimize during transfers** – "🗕 Minimieren" in the transfer window (or its minimize button) puts the
+  whole Commander into the taskbar while copying continues. The taskbar title shows the progress ("37 % · Hochladen"),
+  and the taskbar entry flashes when the transfer is done
 * Faster: small files (< 16 MB) are transferred 3 at a time, large files one after another (parallel large files
   would only make an HDD seek); one SFTP session per worker instead of one per file; larger SSH window and read-ahead
 * New: **search in all subfolders** – type a name in the filter field and press Enter (or click "Suchen").

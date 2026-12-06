@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut, QTextDocument
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -230,9 +230,21 @@ class TransferDialog(QDialog):
         v.addWidget(self.bar)
         self.stats = QLabel("")
         v.addWidget(self.stats)
+        row = QHBoxLayout()
+        self.btn_min = QPushButton("🗕 Minimieren")
+        self.btn_min.setToolTip("Den Commander in die Taskleiste legen – die Übertragung läuft weiter.\n"
+                                "Der Fortschritt steht im Titel des Taskleisten-Eintrags, am Ende blinkt er.")
+        self.btn_min.clicked.connect(self.minimize_app)
+        row.addWidget(self.btn_min)
+        row.addStretch()
         self.btn_cancel = QPushButton("Abbrechen")
         self.btn_cancel.clicked.connect(self.request_cancel)
-        v.addWidget(self.btn_cancel, alignment=Qt.AlignmentFlag.AlignRight)
+        row.addWidget(self.btn_cancel)
+        v.addLayout(row)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self._top = parent.window() if parent is not None else None
+        self._base_title = self._top.windowTitle() if self._top is not None else ""
+        self._last_pct = -1
         self._t0 = time.monotonic()
         self._cancelling = False
         self._samples: list[tuple[float, int]] = []   # (Zeit, gezählte Bytes) für die Geschwindigkeit
@@ -254,6 +266,35 @@ class TransferDialog(QDialog):
     def reject(self) -> None:
         # Esc schloss früher nur das Fenster, die Übertragung lief unsichtbar weiter.
         self.request_cancel()
+
+    # --- Minimieren: das Hauptfenster ist während der Übertragung gesperrt (modaler Dialog), seine
+    # Titelleisten-Knöpfe reagieren dann nicht. Deshalb minimiert dieser Dialog das ganze Programm.
+    def minimize_app(self) -> None:
+        if self._top is not None:
+            self._top.showMinimized()
+        else:
+            self.showMinimized()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self._top is not None \
+                and not self._top.isMinimized():
+            # Minimieren-Knopf in der Titelleiste des Dialogs: ganzes Programm statt nur des kleinen Fensters
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            QTimer.singleShot(0, self.minimize_app)
+
+    def _title_progress(self, pct: int) -> None:
+        if self._top is None or pct == self._last_pct:
+            return
+        self._last_pct = pct
+        self._top.setWindowTitle(f"{pct} % · {self.windowTitle()} – {self._base_title}")
+
+    def done(self, result: int) -> None:
+        if self._top is not None:
+            self._top.setWindowTitle(self._base_title)
+            if self._top.isMinimized():
+                QApplication.alert(self._top)      # Taskleisten-Eintrag blinkt: fertig
+        super().done(result)
 
     def elapsed(self) -> float:
         return time.monotonic() - self._t0
@@ -288,6 +329,7 @@ class TransferDialog(QDialog):
             _, done, total = info
             if total > 0:
                 self.bar.setValue(int(done * 1000 / total))
+                self._title_progress(int(done * 100 / total))
             now = time.monotonic()
             self._counted = done - self._resumed
             speed = self._speed(now)

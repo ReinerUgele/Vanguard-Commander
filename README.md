@@ -96,7 +96,7 @@ python -m unittest discover -s tests    # tests
 ```
 
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.2.0-beta1`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.3.0-beta1`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

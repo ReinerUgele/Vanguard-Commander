@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.2.0 Beta 2
+# Vanguard Commander 6.3.0 Beta 1
 
 Fernverwaltung für Linux-Server: Dateien, Docker und Compose, Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
 Läuft als eigenständiges Programm unter **Windows, macOS und Linux**.
@@ -42,7 +42,7 @@ Unsigniert: Beim ersten Start blockiert macOS. Dann **Systemeinstellungen → Da
 (bis macOS 14 reicht auch Rechtsklick → Öffnen). Weitergeben am besten als ZIP (`ditto -c -k --keepParent …`).
 
 **Ohne Mac:** Im GitHub-Repository unter „Actions → Build → Run workflow“ starten (Workflow: `.github/workflows/build.yml`).
-Ein Tag wie `v6.2.0-beta1` erzeugt automatisch ein Release mit allen Dateien. GitHub baut dann Windows, Mac (Apple Silicon und Intel)
+Ein Tag wie `v6.3.0-beta1` erzeugt automatisch ein Release mit allen Dateien. GitHub baut dann Windows, Mac (Apple Silicon und Intel)
 und Linux und stellt die Dateien unter „Artifacts“ bereit.
 
 Programm-Symbol: `build/icons/` (Windows `.ico`, Mac `.icns`), neu erzeugen mit `python build/icons/make_icon.py`.
