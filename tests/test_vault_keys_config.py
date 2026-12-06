@@ -102,3 +102,25 @@ class ConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class CleanHostTest(unittest.TestCase):
+    def test_clean_host(self):
+        from vanguard_commander.config import clean_host, normalize_profile
+        cases = {
+            "192.168.2.176": ("192.168.2.176", None),
+            "http://192.168.2.176/": ("192.168.2.176", None),
+            "https://nas.local:8443/web/": ("nas.local", None),
+            " nas.local:2222 ": ("nas.local", 2222),
+            "ssh://sshd@192.168.2.176:22": ("192.168.2.176", 22),
+            "[fe80::1]:2200": ("fe80::1", 2200),
+            "fe80::1": ("fe80::1", None),
+            "server.example.org": ("server.example.org", None),
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_host(raw), want)
+        p = normalize_profile({"host": "http://192.168.2.176/", "ssh_port": 22})
+        self.assertEqual((p["host"], p["ssh_port"]), ("192.168.2.176", 22))
+        p = normalize_profile({"host": "nas:2222", "ssh_port": 22})
+        self.assertEqual((p["host"], p["ssh_port"]), ("nas", 2222))

@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The Vanguard Commander Authors (siehe AUTHORS)
+"""Kleiner SFTP-Server auf localhost (paramiko) für Tests ohne echten SSH-Server.
+
+Bildet die Dateioperationen auf einen lokalen Ordner ab; ``fail_after`` lässt Schreibvorgänge nach so vielen
+Bytes scheitern (simulierter Verbindungsabbruch).
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+
+import paramiko
+from paramiko import SFTPAttributes, SFTPHandle, SFTPServer, SFTPServerInterface
+from paramiko.sftp import SFTP_FAILURE, SFTP_NO_SUCH_FILE, SFTP_OK, SFTP_PERMISSION_DENIED
+
+USER, PASSWORD = "tester", "geheim"
+
+
+def _err(exc: OSError) -> int:
+    return SFTPServer.convert_errno(exc.errno)
+
+
+class _Handle(SFTPHandle):
+    def stat(self):
+        try:
+            return SFTPAttributes.from_stat(os.fstat(self.readfile.fileno()))
+        except OSError as e:
+            return _err(e)
+
+    def chattr(self, attr):
+        return SFTP_OK
+
+
+class _SFTP(SFTPServerInterface):
+    root = ""
+
+    def _p(self, path: str) -> str:
+        return os.path.join(self.root, self.canonicalize(path).lstrip("/"))
+
+    def list_folder(self, path):
+        try:
+            out = []
+            for name in os.listdir(self._p(path)):
+                a = SFTPAttributes.from_stat(os.lstat(os.path.join(self._p(path), name)))
+                a.filename = name
+                out.append(a)
+            return out
+        except OSError as e:
+            return _err(e)
+
+    def stat(self, path):
+        try:
+            return SFTPAttributes.from_stat(os.stat(self._p(path)))
+        except OSError as e:
+            return _err(e)
+
+    lstat = stat
+
+    def open(self, path, flags, attr):
+        p = self._p(path)
+        try:
+            fd = os.open(p, flags | getattr(os, "O_BINARY", 0), 0o644)
+        except OSError as e:
+            return _err(e)
+        if flags & os.O_WRONLY:
+            mode = "ab" if flags & os.O_APPEND else "wb"
+        elif flags & os.O_RDWR:
+            mode = "a+b" if flags & os.O_APPEND else "r+b"
+        else:
+            mode = "rb"
+        try:
+            f = os.fdopen(fd, mode)
+        except OSError as e:
+            return _err(e)
+        h = _Handle(flags)
+        h.filename = p
+        h.readfile = f
+        h.writefile = f
+        return h
+
+    def remove(self, path):
+        try:
+            os.remove(self._p(path))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def rename(self, old, new):
+        if os.path.exists(self._p(new)):
+            return SFTP_FAILURE
+        try:
+            os.rename(self._p(old), self._p(new))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def posix_rename(self, old, new):
+        try:
+            os.replace(self._p(old), self._p(new))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def mkdir(self, path, attr):
+        try:
+            os.mkdir(self._p(path))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def rmdir(self, path):
+        try:
+            os.rmdir(self._p(path))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def chattr(self, path, attr):
+        p = self._p(path)
+        try:
+            if attr._flags & attr.FLAG_PERMISSIONS:
+                os.chmod(p, attr.st_mode)
+            if attr._flags & attr.FLAG_AMTIME:
+                os.utime(p, (attr.st_atime, attr.st_mtime))
+        except OSError as e:
+            return _err(e)
+        return SFTP_OK
+
+    def readlink(self, path):
+        return SFTP_NO_SUCH_FILE
+
+    def symlink(self, target, path):
+        return SFTP_PERMISSION_DENIED
+
+
+class _Server(paramiko.ServerInterface):
+    def check_auth_password(self, username, password):
+        return paramiko.AUTH_SUCCESSFUL if (username, password) == (USER, PASSWORD) else paramiko.AUTH_FAILED
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_channel_request(self, kind, chanid):
+        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+
+class StubServer:
+    """Startet einen SFTP-Server für ``root`` und liefert verbundene paramiko-Clients."""
+
+    def __init__(self, root: str):
+        _SFTP.root = root
+        self.key = paramiko.RSAKey.generate(2048)
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(20)
+        self.port = self.sock.getsockname()[1]
+        self.transports: list[paramiko.Transport] = []
+        self._stop = False
+        self.refuse = False          # True: neue Verbindungen sofort schließen (Server „weg“)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self._stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            if self.refuse:
+                conn.close()
+                continue
+            t = paramiko.Transport(conn)
+            t.add_server_key(self.key)
+            t.set_subsystem_handler("sftp", SFTPServer, _SFTP)
+            t.start_server(server=_Server())
+            self.transports.append(t)
+
+    def client(self) -> paramiko.SSHClient:
+        c = paramiko.SSHClient()
+        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        c.connect("127.0.0.1", self.port, USER, PASSWORD, look_for_keys=False, allow_agent=False)
+        return c
+
+    def close(self):
+        self._stop = True
+        for t in self.transports:
+            t.close()
+        self.sock.close()

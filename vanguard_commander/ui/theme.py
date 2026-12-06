@@ -74,3 +74,98 @@ def fmt_bytes(b: float) -> str:
             return f"{int(b)} {unit}" if unit == "B" else f"{b:.1f} {unit}"
         b /= 1024
     return f"{b:.1f} TB"
+
+
+# ============================================================================ gezeichnete Symbole
+# Emojis wie ⬆️ und 🔄 sehen unter Windows fast gleich aus (blaue Kästchen) und sind auf dunklem Grund kaum
+# zu erkennen. Diese Symbole werden selbst gezeichnet: gleich auf allen Systemen, scharf auch bei 150 %.
+def nav_icon(kind: str, color: str, size: int = 20):
+    from PyQt6.QtCore import QPointF, QRectF, Qt
+    from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+    scale = 3
+    px = QPixmap(size * scale, size * scale)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size * scale / 24.0, size * scale / 24.0)       # Zeichenfläche immer 24 × 24
+    col = QColor(color)
+    pen = QPen(col, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    if kind == "up":            # Winkelpfeil nach oben (wie ↰): „eine Ebene höher“
+        path = QPainterPath(QPointF(20, 19.5))
+        path.lineTo(10, 19.5)
+        path.lineTo(10, 5)
+        p.drawPath(path)
+        head = QPainterPath(QPointF(4.5, 10.5))
+        head.lineTo(10, 4.5)
+        head.lineTo(15.5, 10.5)
+        p.drawPath(head)
+    elif kind == "refresh":     # Kreispfeil
+        p.drawArc(QRectF(4, 4, 16, 16), 60 * 16, 270 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(col))
+        tri = QPainterPath(QPointF(13.0, 1.8))
+        tri.lineTo(20.2, 4.6)
+        tri.lineTo(14.2, 9.6)
+        tri.closeSubpath()
+        p.drawPath(tri)
+    elif kind == "search":      # Lupe
+        p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
+        p.drawLine(QPointF(14.2, 14.2), QPointF(20.5, 20.5))
+    elif kind == "stop":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawRoundedRect(QRectF(5, 5, 14, 14), 2.5, 2.5)
+    elif kind == "home":
+        path = QPainterPath(QPointF(3.5, 11.5))
+        path.lineTo(12, 4)
+        path.lineTo(20.5, 11.5)
+        p.drawPath(path)
+        body = QPainterPath(QPointF(6, 10))
+        body.lineTo(6, 20)
+        body.lineTo(18, 20)
+        body.lineTo(18, 10)
+        p.drawPath(body)
+    p.end()
+    px.setDevicePixelRatio(scale)
+    return QIcon(px)
+
+
+def _icon_button_style(color: str, pad: int) -> str:
+    from PyQt6.QtGui import QColor
+    c = QColor(color)
+    back, hover, border = c.darker(420).name(), c.darker(260).name(), c.darker(170).name()
+    return (f"QPushButton {{ background-color: {back}; color: {color}; border: 1px solid {border}; "
+            f"border-radius: 4px; padding: 3px {pad}px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {hover}; border-color: {color}; }}"
+            f"QPushButton:pressed {{ background-color: {back}; }}"
+            f"QPushButton:disabled {{ color: #5c6370; border-color: #2c313a; }}")
+
+
+def icon_button(kind: str, handler, color: str, tip: str, text: str = "", size: int = 20):
+    """Knopf mit gezeichnetem Symbol, farbigem Rand und Tooltip."""
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtWidgets import QPushButton
+
+    b = QPushButton(text)
+    b.setIcon(nav_icon(kind, color, size))
+    b.setIconSize(QSize(size, size))
+    b.setToolTip(tip)
+    b.setStyleSheet(_icon_button_style(color, 8 if text else 6))
+    b.setMinimumHeight(size + 10)
+    if not text:
+        b.setFixedWidth(size + 18)
+    if handler is not None:
+        b.clicked.connect(lambda _=False: handler())
+    return b
+
+
+def set_icon_button(b, kind: str, color: str, text: str | None = None, tip: str | None = None, size: int = 20):
+    """Symbol/Farbe eines icon_button nachträglich ändern (z. B. Suchen ↔ Stopp)."""
+    b.setIcon(nav_icon(kind, color, size))
+    if text is not None:
+        b.setText(text)
+    if tip is not None:
+        b.setToolTip(tip)
+    b.setStyleSheet(_icon_button_style(color, 8))

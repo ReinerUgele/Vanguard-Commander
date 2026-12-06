@@ -37,6 +37,26 @@ PROFILE_TEMPLATE: dict[str, Any] = {
 DEFAULT_CUSTOM_COMMANDS = DEFAULT_COMMANDS
 
 
+# Vorlagen für „➕ Neu“: (Anzeige, Profilname, Werte, Hinweis). Gerade bei NAS-Geräten ist der SSH-Benutzer oft
+# nicht der eigene Name – das ist die häufigste Ursache für „Anmeldung abgelehnt“.
+DEVICE_TEMPLATES: list[tuple[str, str, dict[str, Any], str]] = [
+    ("🐧 Linux-Server", "Neuer Server", {},
+     "SSH-Benutzer: dein Linux-Benutzer mit sudo-Rechten (z. B. der bei der Installation angelegte)."),
+    ("💾 WD My Cloud (OS 5)", "WD My Cloud",
+     {"ssh_user": "sshd", "auth": "password", "daemon_mode": "off", "remote_workdir": "/shares",
+      "bookmarks": [{"name": "Freigaben", "path": "/shares"}]},
+     "• SSH im Dashboard unter Einstellungen → Netzwerk einschalten.\n"
+     "• Der Benutzer heißt bei WD immer „sshd“ – nicht dein Dashboard-Name.\n"
+     "• Passwort ist das SSH-Passwort, das beim Einschalten von SSH festgelegt wurde.\n"
+     "• Achtung: sshd hat Root-Rechte. Schlüssel überleben keinen Neustart der NAS, deshalb Passwort."),
+    ("💾 Synology (DSM)", "Synology",
+     {"auth": "password", "daemon_mode": "off", "remote_workdir": "/volume1",
+      "bookmarks": [{"name": "Volume 1", "path": "/volume1"}]},
+     "• SSH in der Systemsteuerung unter „Terminal & SNMP“ einschalten.\n"
+     "• SSH-Benutzer: ein DSM-Konto aus der Gruppe „administrators“ (dein Anmeldename)."),
+]
+
+
 def new_profile(**values: Any) -> dict[str, Any]:
     prof = copy.deepcopy(PROFILE_TEMPLATE)
     prof.update({k: v for k, v in values.items() if k in PROFILE_TEMPLATE})
@@ -66,7 +86,43 @@ def normalize_profile(raw: dict[str, Any]) -> dict[str, Any]:
         or list(PROFILE_TEMPLATE["compose_search_paths"])
     for key in ("host", "ssh_user", "ssh_key", "remote_workdir"):
         prof[key] = str(prof.get(key) or "").strip()
+    host, port = clean_host(prof["host"])
+    prof["host"] = host
+    if port:
+        prof["ssh_port"] = port
     return prof
+
+
+def clean_host(raw: str) -> tuple[str, int | None]:
+    """Macht aus kopierten Adressen den reinen Hostnamen bzw. die IP.
+
+    ``http://192.168.2.176/`` → ``192.168.2.176``; ``nas.local:2222`` → (``nas.local``, 2222);
+    ``ssh://user@host:22`` → (``host``, 22); ``[fe80::1]:22`` → (``fe80::1``, 22). Ein Port aus einer
+    http(s)-Adresse ist der Webport und wird ignoriert.
+    """
+    h = str(raw or "").strip()
+    scheme = ""
+    if "://" in h:
+        scheme, h = h.split("://", 1)
+        scheme = scheme.lower()
+    h = h.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "@" in h:
+        h = h.rsplit("@", 1)[1]
+    port: int | None = None
+    if h.startswith("["):                                   # [IPv6]:port
+        end = h.find("]")
+        rest = h[end + 1:] if end > 0 else ""
+        h = h[1:end] if end > 0 else h.strip("[]")
+        if rest.startswith(":") and rest[1:].isdigit():
+            port = int(rest[1:])
+    elif h.count(":") == 1:                                 # host:port (IPv6 ohne Klammern bleibt unangetastet)
+        name, p = h.split(":", 1)
+        h = name
+        if p.isdigit():
+            port = int(p)
+    if scheme not in ("", "ssh", "sftp") or not (port and 0 < port < 65536):
+        port = None
+    return h.strip(), port
 
 
 def _as_int(value: Any, default: int) -> int:

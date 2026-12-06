@@ -17,7 +17,7 @@ from typing import Any
 
 import paramiko
 
-from .config import effective_key_path
+from .config import clean_host, effective_key_path
 
 
 class SshError(Exception):
@@ -32,6 +32,10 @@ class HostKeyUnknown(SshError):
 
 class HostKeyChanged(SshError):
     pass
+
+
+class AuthRejected(SshError):
+    """Server hat Benutzer/Passwort abgelehnt (das Passwort ist also falsch oder veraltet)."""
 
 
 class AuthNeeded(SshError):
@@ -71,11 +75,16 @@ class SshConnection:
         self.client: paramiko.SSHClient | None = None
         self.home = ""
         self._lock = threading.Lock()
+        self._reconnect_lock = threading.Lock()
+        self._creds: dict[str, Any] = {}
+        self.reconnects = 0
 
     # --- Aufbau ----------------------------------------------------------------
     def connect(self, password: str = "", key_passphrase: str = "", accept_fp: str | None = None,
                 force_password: bool = False) -> None:
-        host = self.profile.get("host", "").strip()
+        # für reconnect() im Speicher behalten (nie auf Platte); der Server-Schlüssel ist danach bekannt
+        self._creds = {"password": password, "key_passphrase": key_passphrase, "force_password": force_password}
+        host = clean_host(self.profile.get("host", ""))[0]
         user = self.profile.get("ssh_user", "").strip()
         if not host or not user:
             raise SshError("Im Profil fehlen Host oder SSH-Benutzer.")
@@ -128,7 +137,7 @@ class SshConnection:
         except paramiko.AuthenticationException as exc:
             client.close()
             if password:
-                raise SshError("Anmeldung abgelehnt – Passwort oder Schlüssel stimmt nicht.") from exc
+                raise AuthRejected("Anmeldung abgelehnt – Passwort oder Schlüssel stimmt nicht.") from exc
             if use_key:
                 raise AuthNeeded("password", "Der Server hat den Schlüssel nicht angenommen "
                                              "(noch nicht hinterlegt?).") from exc
@@ -143,6 +152,9 @@ class SshConnection:
         transport = client.get_transport()
         if transport is not None:
             transport.set_keepalive(20)
+            # Größeres Empfangsfenster für alle weiteren Kanäle (SFTP, Daemon): bei weiter entfernten Servern
+            # bremst sonst das Warten auf Bestätigungen (Standard 2 MB). Gilt nur für neue Kanäle.
+            transport.default_window_size = 16 * 1024 * 1024
         self.client = client
         try:
             sftp = client.open_sftp()
@@ -170,6 +182,21 @@ class SshConnection:
             return self.client is not None and self.transport.is_active()
         except SshError:
             return False
+
+    def reconnect(self) -> None:
+        """Nach einem Verbindungsabbruch mit denselben Zugangsdaten neu verbinden (für lange Übertragungen).
+        Mehrere Threads gleichzeitig: nur einer verbindet, die anderen warten und nutzen das Ergebnis."""
+        with self._reconnect_lock:
+            if self.is_alive():
+                return
+            old, self.client = self.client, None
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.connect(**self._creds)
+            self.reconnects += 1
 
     # --- Befehle -----------------------------------------------------------------
     def exec(self, command: str, timeout: float = 120, stdin_data: bytes | None = None) -> tuple[int, str, str]:

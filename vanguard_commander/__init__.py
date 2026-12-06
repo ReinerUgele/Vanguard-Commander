@@ -5,6 +5,6 @@
 APP_NAME = "VanguardCommander"
 APP_TITLE = "Vanguard Commander"
 VERSION = "6.2.0"
-RELEASE = "Beta 2"   # leer lassen für eine fertige Version
+RELEASE = "Beta 3"   # leer lassen für eine fertige Version
 HOMEPAGE = "https://github.com/ReinerUgele/vanguard-commander"
 LICENSE_NAME = "GNU GPL v3 oder neuer"

@@ -50,7 +50,8 @@ class StatusTest(unittest.TestCase):
             self.assertIn(key, info, out)
 
 
-@unittest.skipUnless(shutil.which("bash") and os.name != "nt", "braucht bash")
+@unittest.skipUnless(shutil.which("bash") and sys.platform.startswith("linux"),
+                     "Die Compose-Befehle laufen auf Linux-Servern (GNU-Werkzeuge)")
 class ComposeTest(unittest.TestCase):
     def test_parse_ls(self):
         out = '[{"Name":"opt","Status":"running(5)","ConfigFiles":"/opt/docker-compose.yml"},' \

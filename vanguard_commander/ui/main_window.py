@@ -17,7 +17,7 @@ from .. import APP_TITLE, HOMEPAGE, LICENSE_NAME, RELEASE, VERSION, deploy, keys
 from ..backends import SshBackend
 from ..config import AppConfig, effective_key_path
 from ..privacy import Masker
-from ..ssh import AuthNeeded, HostKeyUnknown, SshConnection, SshError
+from ..ssh import AuthNeeded, AuthRejected, HostKeyUnknown, SshConnection, SshError
 from ..vault import FIELD_LABELS, Vault, VaultError
 from .dialogs import MasterPasswordDialog, PasswordDialog, confirm_host_key
 from .docker_tab import DockerTab
@@ -70,8 +70,8 @@ class MainWindow(QMainWindow):
         self._fill_profiles(self.config.active_profile)
         self.prof_combo.currentTextChanged.connect(self._profile_changed)
         hdr.addWidget(self.prof_combo)
-        hdr.addWidget(button("⚡ Verbinden", self.connect_node, bg="#2e7d32", fg="#ffffff"))
-        hdr.addWidget(button("🔌 Trennen", self.disconnect_node, bg="#8b1e1e", fg="#ffffff"))
+        hdr.addWidget(button("⚡ Verbinden", self.connect_node, bg="#2e7d32", fg="#ffffff", tip="Mit dem gewählten Profil verbinden (Strg+K)"))
+        hdr.addWidget(button("🔌 Trennen", self.disconnect_node, bg="#8b1e1e", fg="#ffffff", tip="Verbindung trennen (Strg+Umschalt+K)"))
         self.status_lbl = QLabel("⚪ Getrennt")
         self.status_lbl.setFont(QFont(self.font().family(), 10, QFont.Weight.Bold))
         hdr.addWidget(self.status_lbl)
@@ -157,6 +157,8 @@ class MainWindow(QMainWindow):
             ("F7", "Neuer Ordner"),
             ("Entf / F8", "Löschen (lokal: Papierkorb)"),
             (f"{mod}+L / {mod}+F", "Pfadfeld / Filter (Esc zurück zur Liste)"),
+            (f"{mod}+F, Begriff, Enter", "In allen Unterordnern suchen (* und ? als Platzhalter)"),
+            ("Esc / Rücktaste", "Trefferliste schließen, zurück zum Ordner"),
             (f"{mod}+Umschalt+C", "Pfad der Auswahl kopieren"),
             ("Alt+L", "Laufwerk / Ort wählen (links)"),
             (f"{mod}+A", "Alles markieren"),
@@ -427,6 +429,20 @@ class MainWindow(QMainWindow):
                     if pw:
                         return self._connect_try(name, prof, {**creds, "password": pw,
                                                               "force_password": prof["auth"] == "key"})
+        if isinstance(exc, AuthRejected) and creds.get("password"):
+            # Falsches oder veraltetes Passwort: nicht wieder dasselbe aus dem Tresor nehmen, sondern neu fragen.
+            self.forget_secret("ssh_password", name)
+            v = self.vault
+            if v.is_unlocked and v.get(name, "ssh_password") == creds["password"]:
+                v.set(name, "ssh_password", "")
+                self.log(f"Gespeichertes SSH-Passwort für {target} wurde abgelehnt und aus dem Tresor entfernt.")
+            pw = self.secret("ssh_password", f"Der Server hat die Anmeldung als {target} abgelehnt.\n\n"
+                             f"Stimmt der SSH-Benutzer „{prof['ssh_user']}“? Bei NAS-Geräten ist das oft nicht der "
+                             "eigene Name\n(WD My Cloud: immer „sshd“) – ändern unter Einstellungen → Profil.\n\n"
+                             "Sonst das SSH-Passwort erneut eingeben:", name, fresh=True,
+                             offer_store=prof["auth"] == "password")
+            if pw:
+                return self._connect_try(name, prof, {**creds, "password": pw})
         if creds.get("password"):
             self.forget_secret("ssh_password", name)
         self._connecting = False
@@ -569,6 +585,8 @@ class MainWindow(QMainWindow):
         self.stat_lbl.setToolTip("\n".join(tip + ["Aktualisierung alle 5 s"]))
 
     def _check_alive(self):
+        if getattr(self, "transfers_running", 0):
+            return          # laufende Übertragungen verbinden selbst neu (transfer.py) – nicht dazwischenfunken
         if self.conn is not None and not self.conn.is_alive():
             self.disconnect_node(quiet=True)
             self._status("🔴 Verbindung verloren", RED)

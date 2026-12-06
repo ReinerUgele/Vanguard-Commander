@@ -16,19 +16,44 @@ import posixpath
 import shlex
 import socket
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from . import protocol
+from .transfer import RESUME_MIN, local_part_name, remote_part_name, resume_key
 from .protocol import DaemonError, build_request, check_signed, parse_frame, recv_exact, recv_signed, send_frame
 
-OnBytes = Callable[[int], None]
+OnBytes = Callable[..., None]   # on_bytes(n, counted=True); counted=False: lag schon da (Fortsetzen)
 OnData = Callable[[bytes], None]
 Cancelled = Callable[[], bool]
 
 # Höchstzahl gleichzeitig offener SFTP-Leseanfragen (je 32 KiB) beim Herunterladen.
-PREFETCH_REQUESTS = 128
+PREFETCH_REQUESTS = 256
+
+
+def _quiet_prefetch_errors() -> None:
+    """Nach einem Abbruch kappen wir den SFTP-Kanal hart. paramikos Vorauslese-Thread will dann noch eine
+    Leseanfrage schicken und stirbt mit „Socket is closed“ – gewollt und harmlos, aber als Traceback auf der
+    Konsole beunruhigend. Genau diesen einen Fall nicht ausgeben, alles andere unverändert."""
+    previous = threading.excepthook
+
+    def hook(args):
+        tb = args.exc_traceback
+        while tb is not None and tb.tb_next is not None:
+            if tb.tb_frame.f_code.co_name == "_prefetch_thread":
+                break
+            tb = tb.tb_next
+        in_prefetch = tb is not None and tb.tb_frame.f_code.co_name == "_prefetch_thread"
+        if in_prefetch and isinstance(args.exc_value, (OSError, EOFError)):
+            return
+        previous(args)
+
+    threading.excepthook = hook
+
+
+_quiet_prefetch_errors()
 
 
 def _close_sftp(sftp, fh=None, hard: bool = False) -> None:
@@ -78,7 +103,15 @@ class ExecResult:
         return "\n".join(parts) if parts else "(keine Ausgabe)"
 
 
+class _Changed(Exception):
+    """Quelle hat sich seit der Teildatei geändert – ohne Fortsetzen neu beginnen."""
+
+
 class BackendError(Exception):
+    pass
+
+
+class _BadSum(DaemonError):
     pass
 
 
@@ -235,19 +268,72 @@ class DaemonBackend:
         finally:
             ch.close()
 
-    def push_file(self, local: Path, remote: str, on_bytes: OnBytes = lambda n: None,
-                  cancelled: Cancelled = _no) -> None:
-        sha = protocol.sha256_file(local, cancelled)
-        with open(local, "rb") as fh:
-            self._push_stream(fh, os.path.getsize(local), sha, remote, on_bytes, cancelled)
+    def connection_alive(self) -> bool:
+        alive = getattr(self.conn, "is_alive", None)
+        return True if alive is None else bool(alive())
+
+    def reconnect(self) -> None:
+        self.conn.reconnect()
+
+    @property
+    def can_resume(self) -> bool:
+        return "resume" in (self.info.get("features") or [])
+
+    def push_file(self, local: Path, remote: str, on_bytes: OnBytes = lambda n, counted=True: None,
+                  cancelled: Cancelled = _no, mtime: float | None = None) -> bool:
+        """Lädt hoch. Gibt True zurück, wenn eine angefangene Übertragung fortgesetzt wurde."""
+        if not self.can_resume:
+            sha = protocol.sha256_file(local, cancelled)
+            with open(local, "rb") as fh:
+                self._push_stream(fh, os.path.getsize(local), sha, remote, on_bytes, cancelled)
+            return False
+        import hashlib
+        if problem := protocol.write_problem(remote):
+            raise BackendError(problem)
+        st = os.stat(local)
+        size = st.st_size
+        params = {"path": remote, "size": size, "resume_key": resume_key(str(local), size, st.st_mtime)}
+        if mtime:
+            params["mtime"] = int(mtime)
+        hdr = build_request(self.secret, "PUSH", **params)
+        ch = self._channel(120)
+        try:
+            send_frame(ch, hdr)
+            ready = recv_signed(ch, self.secret, hdr["nonce"])
+            offset = int(ready.get("offset", 0) or 0)
+            if offset:
+                on_bytes(offset, False)
+            h = hashlib.sha256()
+            with open(local, "rb") as fh:
+                fh.seek(offset)
+                left = size - offset
+                while left > 0:
+                    if cancelled():
+                        raise DaemonError("Abgebrochen.")
+                    chunk = fh.read(min(protocol.CHUNK, left))
+                    if not chunk:
+                        raise DaemonError("Lokale Datei wurde während des Uploads kürzer.")
+                    ch.sendall(chunk)
+                    h.update(chunk)
+                    left -= len(chunk)
+                    on_bytes(len(chunk))
+            ch.sendall(h.hexdigest().encode("ascii"))
+            recv_signed(ch, self.secret, hdr["nonce"])
+            return offset > 0
+        finally:
+            ch.close()
 
     def push_bytes(self, data: bytes, remote: str) -> None:
         import hashlib
         self._push_stream(io.BytesIO(data), len(data), hashlib.sha256(data).hexdigest(), remote, lambda n: None, _no)
 
-    def _pull_stream(self, remote: str, writer, on_bytes: OnBytes, cancelled: Cancelled, limit: int = 0) -> None:
+    def _pull_stream(self, remote: str, writer, on_bytes: OnBytes, cancelled: Cancelled, limit: int = 0,
+                     offset: int = 0, expect: tuple | None = None) -> dict:
         import hashlib
-        hdr = build_request(self.secret, "PULL", path=remote)
+        params = {"path": remote}
+        if offset:
+            params["offset"] = int(offset)
+        hdr = build_request(self.secret, "PULL", **params)
         ch = self._channel(120)
         try:
             send_frame(ch, hdr)
@@ -255,8 +341,13 @@ class DaemonBackend:
             size = int(meta["size"])
             if limit and size > limit:
                 raise BackendError(f"Datei ist zu groß für den Editor ({size // 1024 // 1024} MB).")
+            got = int(meta.get("offset", 0) or 0)
+            if offset and (got != offset or (expect and (size, int(meta.get("mtime", -1))) != expect)):
+                raise _Changed()               # Datei auf dem Server hat sich geändert → neu beginnen
+            if got:
+                on_bytes(got, False)
             h = hashlib.sha256()
-            left = size
+            left = size - got
             while left > 0:
                 if cancelled():
                     raise DaemonError("Abgebrochen.")
@@ -267,26 +358,52 @@ class DaemonBackend:
                 on_bytes(len(chunk))
             trailer = recv_signed(ch, self.secret, hdr["nonce"])
             if trailer.get("sha256") != h.hexdigest() or not trailer.get("complete", True):
-                raise DaemonError(f"Prüfsumme falsch – {remote} wurde während der Übertragung verändert.")
+                raise _BadSum(f"Prüfsumme falsch – {remote} wurde während der Übertragung verändert.")
+            return meta
         finally:
             ch.close()
 
-    def pull_file(self, remote: str, local: Path, on_bytes: OnBytes = lambda n: None,
-                  cancelled: Cancelled = _no) -> None:
+    def pull_file(self, remote: str, local: Path, on_bytes: OnBytes = lambda n, counted=True: None,
+                  cancelled: Cancelled = _no, size: int | None = None, mtime: float | None = None) -> bool:
+        """Lädt herunter. Mit bekannter Größe/Zeit wird eine abgebrochene Datei fortgesetzt (Rückgabe True)."""
         local = Path(local)
         local.parent.mkdir(parents=True, exist_ok=True)
-        part = local.with_name(local.name + ".vanguard-part")
+        resumable = self.can_resume and size is not None and mtime is not None
+        part = local_part_name(local, resume_key(remote, size, mtime)) if resumable \
+            else local.with_name(local.name + ".vanguard-part")
+        offset = part.stat().st_size if resumable and part.exists() else 0
+        if size is not None and offset > size:
+            offset = 0
+        ok = False
         try:
-            with open(part, "wb") as fh:
-                self._pull_stream(remote, fh, on_bytes, cancelled)
+            try:
+                with open(part, "r+b" if offset else "wb") as fh:
+                    fh.seek(offset)
+                    fh.truncate()
+                    meta = self._pull_stream(remote, fh, on_bytes, cancelled, offset=offset,
+                                             expect=(int(size), int(mtime)) if resumable else None)
+            except _Changed:
+                part.unlink(missing_ok=True)
+                return self.pull_file(remote, local, on_bytes, cancelled)
             os.replace(part, local)
+            ok = True
+            mt = meta.get("mtime") or mtime
+            if mt:
+                try:
+                    os.utime(local, (float(mt), float(mt)))
+                except OSError:
+                    pass
+            return offset > 0
+        except _BadSum:
+            part.unlink(missing_ok=True)
+            raise
         finally:
-            if part.exists():
-                part.unlink()
+            if not ok and part.exists() and (not resumable or part.stat().st_size < RESUME_MIN):
+                part.unlink(missing_ok=True)
 
     def pull_bytes(self, remote: str, limit: int = 5 * 1024 * 1024) -> bytes:
         buf = io.BytesIO()
-        self._pull_stream(remote, buf, lambda n: None, _no, limit)
+        self._pull_stream(remote, buf, lambda n, counted=True: None, _no, limit)
         return buf.getvalue()
 
 
@@ -299,6 +416,45 @@ class SshBackend:
         self.reason = reason
         self.user = conn.profile.get("ssh_user", "")
         self.is_root = self.user == "root"
+        self._tls = threading.local()
+
+    def connection_alive(self) -> bool:
+        alive = getattr(self.conn, "is_alive", None)
+        return True if alive is None else bool(alive())
+
+    def reconnect(self) -> None:
+        self.conn.reconnect()
+
+    # --- Sammelsitzung: viele Dateien über EINE SFTP-Sitzung je Thread (spart den Aufbau pro Datei) ------
+    def batch(self):
+        return _SftpBatch(self)
+
+    def _xfer_sftp(self):
+        """(sftp, gehört_dem_Aufrufer). Innerhalb von batch() wird die Sitzung wiederverwendet –
+        ist sie tot (z. B. nach einem Neuverbinden), wird für diesen Thread eine neue geöffnet."""
+        tls = getattr(self, "_tls", None)
+        batch = getattr(tls, "batch", None) if tls is not None else None
+        if batch is None:
+            return self.conn.open_sftp(), True
+        sftp = batch.sftp
+        if sftp is not None:
+            try:
+                ch = sftp.get_channel()
+                dead = ch.closed or not ch.get_transport().is_active()
+            except Exception:  # noqa: BLE001
+                dead = True
+            if dead:
+                _close_sftp(sftp, hard=True)
+                sftp = None
+        if sftp is None:
+            sftp = batch.sftp = self.conn.open_sftp()
+        return sftp, False
+
+    def _drop_batch_sftp(self, sftp) -> None:
+        tls = getattr(self, "_tls", None)
+        batch = getattr(tls, "batch", None) if tls is not None else None
+        if batch is not None and batch.sftp is sftp:
+            batch.sftp = None
 
     @property
     def label(self) -> str:
@@ -391,7 +547,7 @@ class SshBackend:
                         dirs.append(r)
                         stack.append((full, r))
                     elif stat.S_ISREG(mode):
-                        files.append({"full": full, "rel": r, "size": a.st_size or 0})
+                        files.append({"full": full, "rel": r, "size": a.st_size or 0, "mtime": int(a.st_mtime or 0)})
             return files, dirs
         finally:
             sftp.close()
@@ -487,31 +643,115 @@ class SshBackend:
         finally:
             _close_sftp(sftp)
 
-    def push_file(self, local: Path, remote: str, on_bytes: OnBytes = lambda n: None,
-                  cancelled: Cancelled = _no) -> None:
-        with open(local, "rb") as fh:
-            self._push_reader(fh, remote, on_bytes, cancelled)
+    def push_file(self, local: Path, remote: str, on_bytes: OnBytes = lambda n, counted=True: None,
+                  cancelled: Cancelled = _no, mtime: float | None = None) -> bool:
+        """Hochladen über eine Teildatei .<name>.vcpart-<key>. Nach einem Abbruch geht es dort weiter.
+        Gibt True zurück, wenn fortgesetzt wurde."""
+        if problem := protocol.write_problem(remote):
+            raise BackendError(problem)
+        st = os.stat(local)
+        size = st.st_size
+        part = remote_part_name(remote, resume_key(str(local), size, st.st_mtime))
+        sftp, owned = self._xfer_sftp()
+        fh = None
+        ok = False
+        written = 0
+        try:
+            try:
+                old_mode = stat.S_IMODE(sftp.stat(remote).st_mode or 0o644)
+            except FileNotFoundError:
+                old_mode = 0o644
+            try:
+                offset = int(sftp.stat(part).st_size or 0)
+            except (FileNotFoundError, OSError):
+                offset = 0
+            if offset > size:
+                offset = 0
+            fh = sftp.open(part, "r+b" if offset else "wb")
+            if offset:
+                fh.seek(offset)
+                on_bytes(offset, False)
+            fh.set_pipelined(True)
+            written = offset
+            with open(local, "rb") as src:
+                src.seek(offset)
+                while True:
+                    if cancelled():
+                        raise BackendError("Abgebrochen.")
+                    chunk = src.read(protocol.CHUNK)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+                    on_bytes(len(chunk))
+            fh.close()
+            fh = None
+            sftp.chmod(part, old_mode)
+            if mtime:
+                try:
+                    sftp.utime(part, (int(mtime), int(mtime)))   # Zeitstempel der Quelle übernehmen
+                except OSError:
+                    pass
+            try:
+                sftp.posix_rename(part, remote)
+            except OSError:
+                # BusyBox/ältere Server ohne posix-rename: Ziel weg, dann umbenennen
+                try:
+                    sftp.remove(remote)
+                except OSError:
+                    pass
+                sftp.rename(part, remote)
+            ok = True
+            return offset > 0
+        finally:
+            if not ok:
+                # Abbruch/Fehler: Kanal sofort kappen (nicht auf ausstehende Schreibbestätigungen warten).
+                _close_sftp(sftp, fh, hard=True)
+                self._drop_batch_sftp(sftp)
+                if written < RESUME_MIN:
+                    self._remove_quietly(part)          # kleine Reste lohnen das Fortsetzen nicht
+            elif owned:
+                _close_sftp(sftp)
 
     def push_bytes(self, data: bytes, remote: str) -> None:
-        self._push_reader(io.BytesIO(data), remote, lambda n: None, _no)
+        self._push_reader(io.BytesIO(data), remote, lambda n, counted=True: None, _no)
 
-    def pull_file(self, remote: str, local: Path, on_bytes: OnBytes = lambda n: None,
-                  cancelled: Cancelled = _no) -> None:
+    def pull_file(self, remote: str, local: Path, on_bytes: OnBytes = lambda n, counted=True: None,
+                  cancelled: Cancelled = _no, size: int | None = None, mtime: float | None = None) -> bool:
+        """Herunterladen über <name>.<key>.vanguard-part; nach einem Abbruch geht es dort weiter."""
         local = Path(local)
         local.parent.mkdir(parents=True, exist_ok=True)
-        part = local.with_name(local.name + ".vanguard-part")
-        sftp = self.conn.open_sftp()
+        sftp, owned = self._xfer_sftp()
         src = None
-        aborted = False
+        ok = False
+        part = None
+        resumable = False
         try:
+            if size is None or mtime is None:
+                try:
+                    rst = sftp.stat(remote)
+                    size, mtime = int(rst.st_size or 0), int(rst.st_mtime or 0)
+                except (OSError, AttributeError, TypeError):
+                    size = mtime = None
+            resumable = size is not None and mtime is not None
+            part = local_part_name(local, resume_key(remote, size, mtime)) if resumable \
+                else local.with_name(local.name + ".vanguard-part")
+            offset = part.stat().st_size if resumable and part.exists() else 0
+            if size is not None and offset > size:
+                offset = 0
             src = sftp.open(remote, "rb")
+            if offset:
+                src.seek(offset)
+                on_bytes(offset, False)
             # Vorauslesen begrenzen: ohne Grenze fordert paramiko die GANZE Datei auf einmal an.
             # Beim Abbrechen müsste dann erst der komplette Rest ankommen (bei 90 GB ein „Einfrieren“).
             try:
-                src.prefetch(max_concurrent_requests=PREFETCH_REQUESTS)
+                src.prefetch(size if size is not None else None, max_concurrent_requests=PREFETCH_REQUESTS)
             except TypeError:  # paramiko < 3.3 kennt keine Grenze → lieber ohne Vorauslesen
                 pass
-            with open(part, "wb") as dst:
+            with open(part, "r+b" if offset else "wb") as dst:
+                dst.seek(offset)
+                dst.truncate()
                 while True:
                     if cancelled():
                         raise BackendError("Abgebrochen.")
@@ -520,14 +760,30 @@ class SshBackend:
                         break
                     dst.write(chunk)
                     on_bytes(len(chunk))
+            if size is not None and part.stat().st_size != size:
+                raise BackendError(f"{remote}: unvollständig übertragen (Datei auf dem Server verändert?).")
             os.replace(part, local)
-        except BaseException:
-            aborted = True
-            raise
+            if mtime:
+                try:
+                    os.utime(local, (float(mtime), float(mtime)))
+                except OSError:
+                    pass
+            ok = True
+            return offset > 0
         finally:
-            _close_sftp(sftp, src, hard=aborted)
-            if part.exists():
-                part.unlink()
+            if ok:
+                if owned:
+                    _close_sftp(sftp, src)
+                elif src is not None:
+                    try:
+                        src.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            else:
+                _close_sftp(sftp, src, hard=True)
+                self._drop_batch_sftp(sftp)
+                if part is not None and part.exists() and (not resumable or part.stat().st_size < RESUME_MIN):
+                    part.unlink(missing_ok=True)
 
     def pull_bytes(self, remote: str, limit: int = 5 * 1024 * 1024) -> bytes:
         sftp = self.conn.open_sftp()
@@ -538,3 +794,23 @@ class SshBackend:
                 return fh.read()
         finally:
             sftp.close()
+
+
+class _SftpBatch:
+    """Kontext für upload/download-Jobs: eine SFTP-Sitzung pro Thread statt einer pro Datei."""
+
+    def __init__(self, backend: SshBackend):
+        self.backend = backend
+        self.sftp = None
+
+    def __enter__(self):
+        self.backend._tls.batch = self        # Sitzung wird beim ersten Gebrauch geöffnet
+        return self
+
+    def __exit__(self, *exc):
+        if getattr(self.backend._tls, "batch", None) is self:
+            self.backend._tls.batch = None
+        if self.sftp is not None:
+            _close_sftp(self.sftp)
+            self.sftp = None
+        return False

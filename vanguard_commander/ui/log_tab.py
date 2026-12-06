@@ -29,8 +29,8 @@ class LogTab(QWidget):
         self.cmd.setPlaceholderText("Einzelbefehl über die Verbindung ausführen (für Interaktives: Tab „Terminal“) …")
         self.cmd.returnPressed.connect(self._run)
         bar.addWidget(self.cmd)
-        bar.addWidget(button("▶ Ausführen", self._run))
-        bar.addWidget(button("🧹 Leeren", self.clear, bg="#2c313a"))
+        bar.addWidget(button("▶ Ausführen", self._run, tip="Befehl ausführen (Enter im Eingabefeld)"))
+        bar.addWidget(button("🧹 Leeren", self.clear, bg="#2c313a", tip="Anzeige leeren (die Logdatei bleibt)"))
         v.addLayout(bar)
         self._entries: list[tuple[str, str, str, bool]] = []   # (Art, Zeit, Text, Fehler)
 

@@ -47,7 +47,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-VERSION = "5.1.0"
+VERSION = "5.2.0"
 PROTOCOL = 5
 
 
@@ -225,6 +225,7 @@ def mkdir_inherit(path: str) -> None:
 # --------------------------------------------------------------------------- Aktionen
 def act_ping(_: dict) -> dict:
     return {"status": "OK", "version": VERSION, "protocol": PROTOCOL, "host_ns": HOST_NS,
+            "features": ["resume", "mtime"],
             "uid": os.geteuid(), "hostname": socket.gethostname()}
 
 
@@ -369,7 +370,7 @@ def act_scan(hdr: dict) -> dict:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            files.append({"full": full, "rel": f"{prefix}/{f}", "size": st.st_size})
+            files.append({"full": full, "rel": f"{prefix}/{f}", "size": st.st_size, "mtime": int(st.st_mtime)})
             if len(files) >= SCAN_LIMIT:
                 raise RequestError(f"Mehr als {SCAN_LIMIT} Dateien – bitte kleineren Ordner wählen")
     return {"status": "OK", "files": files, "dirs": dirs}
@@ -400,7 +401,82 @@ def act_delete(hdr: dict) -> dict:
     return {"status": "OK", "deleted": deleted}
 
 
+RESUME_MIN = 8 * 1024 * 1024
+
+
+def _finish_upload(tmp: str, path: str, parent: str, mtime: Any) -> None:
+    if os.path.exists(path):
+        st = os.stat(path)                 # bestehende Datei: Besitzer und Rechte bleiben
+        uid, gid, mode = st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    else:
+        st = os.stat(parent)               # neue Datei: erbt Besitzer des Ordners
+        uid, gid, mode = st.st_uid, st.st_gid, 0o644
+    try:
+        os.chown(tmp, uid, gid)
+    except OSError:
+        pass
+    os.chmod(tmp, mode)
+    if isinstance(mtime, (int, float)) and mtime > 0:
+        os.utime(tmp, (mtime, mtime))      # Zeitstempel der Quelle übernehmen
+    os.replace(tmp, path)
+
+
+def handle_push_resumable(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> str:
+    """Upload mit Teildatei: Abbrüche hinterlassen .<name>.vcpart-<key>, das nächste Mal geht es dort weiter.
+    Die Prüfsumme der gesendeten Bytes folgt als 64 Hex-Zeichen direkt nach den Daten."""
+    path = abs_path(hdr.get("path"))
+    size = int(hdr.get("size", -1))
+    key = str(hdr.get("resume_key", ""))
+    if size < 0 or not re.fullmatch(r"[0-9a-f]{8,64}", key):
+        raise RequestError("Größe oder Schlüssel fehlt")
+    if os.path.islink(path) and os.path.isfile(path):
+        path = os.path.realpath(path)
+    check_write(path)
+    if os.path.isdir(path):
+        raise RequestError(f"{path} ist ein Ordner")
+    parent = posixpath.dirname(path)
+    mkdir_inherit(parent)
+    part = posixpath.join(parent, f".{posixpath.basename(path)}.vcpart-{key}")
+    offset = 0
+    if os.path.isfile(part) and not os.path.islink(part):
+        offset = os.path.getsize(part)
+        if offset > size:
+            offset = 0
+    send_signed(sock, {"status": "READY", "offset": offset}, secret, nonce)
+    hasher = hashlib.sha256()
+    ok = False
+    try:
+        with open(part, "r+b" if offset else "wb") as fh:
+            fh.seek(offset)
+            fh.truncate()
+            left = size - offset
+            while left > 0:
+                chunk = sock.recv(min(CHUNK, left))
+                if not chunk:
+                    raise ConnectionError("Upload abgebrochen")
+                fh.write(chunk)
+                hasher.update(chunk)
+                left -= len(chunk)
+        expected = recv_exact(sock, 64).decode("ascii", "replace").lower()
+        if hasher.hexdigest() != expected:
+            os.unlink(part)
+            raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
+        _finish_upload(part, path, parent, hdr.get("mtime"))
+        ok = True
+    finally:
+        if not ok and os.path.exists(part):
+            try:
+                if os.path.getsize(part) < RESUME_MIN:
+                    os.unlink(part)            # kleine Reste lohnen das Fortsetzen nicht
+            except OSError:
+                pass
+    send_signed(sock, {"status": "OK", "bytes": size - offset, "offset": offset, "path": path}, secret, nonce)
+    return path
+
+
 def handle_push(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> str:
+    if hdr.get("resume_key"):
+        return handle_push_resumable(sock, hdr, secret, nonce)
     path = abs_path(hdr.get("path"))
     size = int(hdr.get("size", -1))
     expected = str(hdr.get("sha256", "")).lower()
@@ -429,18 +505,7 @@ def handle_push(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> st
                 left -= len(chunk)
         if hasher.hexdigest() != expected:
             raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
-        if os.path.exists(path):
-            st = os.stat(path)                 # bestehende Datei: Besitzer und Rechte bleiben
-            uid, gid, mode = st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
-        else:
-            st = os.stat(parent)               # neue Datei: erbt Besitzer des Ordners
-            uid, gid, mode = st.st_uid, st.st_gid, 0o644
-        try:
-            os.chown(tmp, uid, gid)
-        except OSError:
-            pass
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        _finish_upload(tmp, path, parent, hdr.get("mtime"))
         tmp = ""
     finally:
         if tmp:
@@ -457,10 +522,17 @@ def handle_pull(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> st
     if not os.path.isfile(path):
         raise RequestError(f"Datei nicht gefunden: {path}")
     with open(path, "rb") as fh:
-        size = os.fstat(fh.fileno()).st_size
-        send_signed(sock, {"status": "OK", "size": size}, secret, nonce)
+        st = os.fstat(fh.fileno())
+        size = st.st_size
+        try:
+            offset = int(hdr.get("offset", 0) or 0)
+        except (TypeError, ValueError):
+            offset = 0
+        offset = offset if 0 < offset <= size else 0
+        fh.seek(offset)
+        send_signed(sock, {"status": "OK", "size": size, "offset": offset, "mtime": int(st.st_mtime)}, secret, nonce)
         hasher = hashlib.sha256()
-        left = size
+        left = size - offset
         while left > 0:
             chunk = fh.read(min(CHUNK, left))
             if not chunk:

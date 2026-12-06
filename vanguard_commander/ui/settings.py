@@ -9,13 +9,13 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import keys, paths, remember
-from ..config import effective_key_path, new_profile, normalize_profile
+from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile
 from ..vault import FIELD_LABELS, VaultError
 from .dialogs import MasterPasswordDialog, PasswordDialog
 from .theme import button_style, GREEN, GREY, YELLOW, button
@@ -74,9 +74,14 @@ class SettingsDialog(QDialog):
         self.plist.currentTextChanged.connect(self._select)
         left.addWidget(self.plist)
         row = QHBoxLayout()
-        row.addWidget(button("➕ Neu", self._add))
-        row.addWidget(button("⧉ Kopie", self._duplicate))
-        row.addWidget(button("🗑️", self._delete, bg="#5a1e1e"))
+        new_btn = button("➕ Neu", None, tip="Neues Profil anlegen – mit Vorlage für Linux-Server oder NAS-Geräte")
+        new_menu = QMenu(new_btn)
+        for label, pname, values, hint in DEVICE_TEMPLATES:
+            new_menu.addAction(label, lambda n=pname, v=values, h=hint: self._add(n, v, h))
+        new_btn.setMenu(new_menu)
+        row.addWidget(new_btn)
+        row.addWidget(button("⧉ Kopie", self._duplicate, tip="Gewähltes Profil kopieren"))
+        row.addWidget(button("🗑️", self._delete, bg="#5a1e1e", tip="Gewähltes Profil löschen"))
         left.addLayout(row)
         h.addLayout(left)
 
@@ -89,6 +94,12 @@ class SettingsDialog(QDialog):
         self.f_port = QSpinBox()
         self.f_port.setRange(1, 65535)
         self.f_user = QLineEdit()
+        self.f_user.setPlaceholderText("z. B. dein Linux-Benutzer · WD My Cloud: sshd")
+        self.f_user.setToolTip("Der Benutzer, mit dem sich SSH anmeldet – wie bei ssh benutzer@host.\n\n"
+                               "• Linux-Server: dein Benutzer mit sudo-Rechten\n"
+                               "• WD My Cloud: immer „sshd“ (nicht der Dashboard-Name)\n"
+                               "• Synology: ein DSM-Konto aus der Gruppe „administrators“\n\n"
+                               "Tipp: „➕ Neu“ bietet Vorlagen mit passenden Einstellungen.")
         form.addRow("Profilname:", self.f_name)
         form.addRow("Host / IP:", self.f_host)
         form.addRow("SSH-Port:", self.f_port)
@@ -247,15 +258,19 @@ class SettingsDialog(QDialog):
             name, i = f"{base} {i}", i + 1
         return name
 
-    def _add(self):
+    def _add(self, base: str = "Neuer Server", values: dict | None = None, hint: str = ""):
         self._store_form()
-        name = self._unique("Neuer Server")
-        self.data["profiles"][name] = new_profile()
+        name = self._unique(base)
+        self.data["profiles"][name] = new_profile(**copy.deepcopy(values or {}))
         self._sync_profile_combos()
         self.plist.addItem(name)
         self.plist.setCurrentRow(self.plist.count() - 1)
-        self.f_name.setFocus()
-        self.f_name.selectAll()
+        if hint:
+            QMessageBox.information(self, base, hint + "\n\nJetzt noch Host / IP eintragen.")
+            self.f_host.setFocus()
+        else:
+            self.f_name.setFocus()
+            self.f_name.selectAll()
 
     def _duplicate(self):
         if self.current is None:

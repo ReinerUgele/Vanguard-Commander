@@ -43,7 +43,7 @@ class FakeConn:
         return socket.create_connection(("127.0.0.1", port), timeout=timeout)
 
 
-@unittest.skipIf(os.name == "nt", "Der Daemon läuft nur auf Linux-Servern")
+@unittest.skipUnless(sys.platform.startswith("linux"), "Der Daemon läuft nur auf Linux-Servern")
 class DaemonTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

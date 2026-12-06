@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
+from ..transfer import fmt_duration
 from .theme import button_style, fmt_bytes
 
 
@@ -219,7 +220,7 @@ class TransferDialog(QDialog):
     def __init__(self, parent, title: str):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setFixedWidth(540)
+        self.setFixedWidth(620)
         self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         v = QVBoxLayout(self)
         self.lbl = QLabel("Bereite vor …")
@@ -234,6 +235,11 @@ class TransferDialog(QDialog):
         v.addWidget(self.btn_cancel, alignment=Qt.AlignmentFlag.AlignRight)
         self._t0 = time.monotonic()
         self._cancelling = False
+        self._samples: list[tuple[float, int]] = []   # (Zeit, gezählte Bytes) für die Geschwindigkeit
+        self._counted = 0
+        self._resumed = 0
+        self._plan = ""
+        self._file = ""
 
     def request_cancel(self) -> None:
         """Abbruch anfordern. Das Fenster bleibt offen, bis die Übertragung wirklich steht."""
@@ -249,20 +255,50 @@ class TransferDialog(QDialog):
         # Esc schloss früher nur das Fenster, die Übertragung lief unsichtbar weiter.
         self.request_cancel()
 
+    def elapsed(self) -> float:
+        return time.monotonic() - self._t0
+
+    def _speed(self, now: float) -> float:
+        """Geschwindigkeit über die letzten 10 s – reagiert auf Wechsel (viele kleine ↔ große Dateien)."""
+        self._samples.append((now, self._counted))
+        while len(self._samples) > 2 and now - self._samples[0][0] > 10:
+            self._samples.pop(0)
+        t0, b0 = self._samples[0]
+        dt = now - t0
+        if dt < 1.5:                                 # am Anfang: Durchschnitt seit Start
+            dt, b0 = max(now - self._t0, 0.001), 0
+        return (self._counted - b0) / dt
+
     def on_progress(self, info):
         if self._cancelling:
             return
         kind = info[0]
-        if kind == "file":
+        if kind == "plan":
+            _, files, total, skipped = info
+            self._plan = f"{files} Datei(en), {fmt_bytes(total)}"
+            if skipped:
+                self._plan += f" · {skipped} übersprungen (schon vorhanden)"
+            self.lbl.setText(self._plan)
+        elif kind == "file":
             _, idx, count, name = info
             self.lbl.setText(f"<b>({idx}/{count})</b> {name}")
+        elif kind == "resumed":
+            self._resumed += info[1]
         elif kind == "bytes":
             _, done, total = info
             if total > 0:
                 self.bar.setValue(int(done * 1000 / total))
-            dt = max(time.monotonic() - self._t0, 0.001)
-            speed = done / dt
-            eta = f" · noch ca. {int((total - done) / speed)} s" if speed > 0 and total > done else ""
-            self.stats.setText(f"{fmt_bytes(done)} / {fmt_bytes(total)} · {fmt_bytes(speed)}/s{eta}")
+            now = time.monotonic()
+            self._counted = done - self._resumed
+            speed = self._speed(now)
+            parts = [f"{fmt_bytes(done)} / {fmt_bytes(total)}", f"{fmt_bytes(speed)}/s"]
+            if speed > 0 and total > done:
+                parts.append(f"noch ca. {fmt_duration((total - done) / speed)}")
+            parts.append(f"läuft seit {fmt_duration(now - self._t0)}")
+            if self._resumed:
+                parts.append(f"{fmt_bytes(self._resumed)} fortgesetzt")
+            self.stats.setText(" · ".join(parts))
+            if self._plan:
+                self.stats.setToolTip(self._plan)
         elif kind == "text":
             self.lbl.setText(info[1])
