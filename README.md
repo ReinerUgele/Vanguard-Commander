@@ -33,6 +33,10 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   (Windows OpenSSH agent, Pageant, macOS/Linux ssh-agent); host key pinning
 * **Dual-pane file manager** – drives & places, drag & drop (also from Explorer/Finder), rename, built-in editor
   that keeps owner, permissions, symlinks and line endings; protection against deleting system directories
+* **Transfers** that resume after an interruption, "only new and changed files", time estimate, small files in
+  parallel, file dates kept
+* **Search in all subfolders** – local and on the server (from the current folder or everywhere), wildcards like
+  `*.py`, works on NAS devices with BusyBox too
 * **Docker** – containers with start/stop/restart, logs, **live logs**, image pull
 * **Docker Compose** – projects are discovered automatically (running projects, container labels, file search in
   configurable folders); *Pull & Up*, Up, Restart, Down with live output

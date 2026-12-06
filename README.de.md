@@ -116,6 +116,32 @@ Rechts gibt es pro Profil eigene Lesezeichen („➕ Aktuellen Ordner merken“,
 macOS-Finder auf die Server-Seite. Wird auf einer Ordnerzeile abgelegt, landet alles in diesem Ordner, sonst im
 angezeigten. Von links in den Explorer ziehen kopiert lokal. Vor dem Überschreiben wird auf beiden Seiten nachgefragt.
 
+**🔎 Suche:** Tippen ins Filterfeld filtert den angezeigten Ordner. **Enter** (oder „Suchen“) durchsucht zusätzlich
+alle Unterordner – „Ab hier“ oder den ganzen Server bzw. das ganze Laufwerk. `bild` findet alles mit „bild“ im
+Namen, `*.py` sucht genau nach dem Muster, `docs/*.md` auch nach Pfadteilen. Mit den Treffern kannst du direkt
+arbeiten (übertragen, umbenennen, löschen, bearbeiten), Rechtsklick → „Im Ordner anzeigen“ springt hin, Esc beendet
+die Suche. Läuft auch auf NAS-Geräten mit BusyBox.
+
+**Übertragen:** Gibt es Dateien am Ziel schon, fragt der Commander: **„Nur neue und geänderte“** (überspringt
+gleich große, nicht ältere Dateien) oder „Alle ersetzen“. Bricht eine große Datei ab (Abbrechen, WLAN weg …),
+bleibt ab 8 MB eine versteckte Teildatei liegen – beim nächsten Mal geht es dort weiter. Das Fenster zeigt
+Geschwindigkeit, Restzeit und Dauer. Kleine Dateien laufen zu dritt gleichzeitig, große nacheinander.
+Datum und Uhrzeit der Dateien bleiben erhalten.
+
+## NAS-Geräte
+
+Ein NAS mit SSH lässt sich wie ein Server verwalten – ohne Docker, der Daemon bleibt aus. Am einfachsten über
+**Einstellungen → ➕ Neu** und die passende Vorlage:
+
+* **WD My Cloud (OS 5):** SSH im Dashboard unter *Einstellungen → Netzwerk* einschalten. Der SSH-Benutzer heißt
+  **immer `sshd`** (nicht der Dashboard-Name), das Passwort ist das beim Einschalten festgelegte SSH-Passwort.
+  `sshd` hat Root-Rechte – Löschen ist endgültig. Schlüssel überleben keinen Neustart, deshalb Anmeldung per Passwort.
+  Die Freigaben liegen unter `/shares`.
+* **Synology (DSM):** SSH unter *Systemsteuerung → Terminal & SNMP* einschalten, anmelden mit einem Konto der Gruppe
+  *administrators*. Daten unter `/volume1`.
+
+Kopieren und Verschieben innerhalb der NAS erledigt die NAS selbst – viel schneller als über ein Netzlaufwerk.
+
 ## Docker und Compose
 
 * **Container:** Starten, Stoppen, Neustarten, Logs, **📡 Live-Logs** (auch per Doppelklick), Image neu laden, Entfernen, Aufräumen.

@@ -1,5 +1,34 @@
 # Changelog
 
+## 6.2.0 Beta 3
+
+* New: **resume interrupted transfers** – a cancelled or broken upload/download keeps a hidden partial file
+  (from 8 MB on) and continues from there next time. The partial name contains a key of the source's path, size and
+  date, so a changed source starts over. Works over plain SSH (e.g. NAS) and with the daemon (daemon 5.2.0,
+  updated automatically on the next connect)
+* New: **"Nur neue und geänderte"** when files already exist – skips files that are the same size and not older at
+  the destination. A cancelled folder transfer thus continues where it stopped. File dates are now kept on upload
+  and download, so the comparison is exact
+* New: **time estimate** in the transfer window (speed over the last 10 s, "noch ca. 12 min" / "1 h 05 min",
+  elapsed time, resumed amount)
+* Faster: small files (< 16 MB) are transferred 3 at a time, large files one after another (parallel large files
+  would only make an HDD seek); one SFTP session per worker instead of one per file; larger SSH window and read-ahead
+* New: **search in all subfolders** – type a name in the filter field and press Enter (or click "Suchen").
+  Scope "Ab hier" (current folder and everything below) or the whole server / whole drive. Wildcards `*` and `?`,
+  path parts like `docs/*.md`, case-insensitive. Hits are listed with their path; download, upload, rename, delete
+  and the editor work directly on them, "Im Ordner anzeigen" jumps to the folder. Runs in the background and can be
+  stopped; works on GNU and BusyBox systems (e.g. NAS devices), the daemon is not needed
+* "Up" and "Refresh" buttons are now drawn icons in different colours and larger – on Windows the emoji versions
+  looked almost identical
+* Tooltips for all buttons in the file tab (with keyboard shortcuts)
+* Fix: a host entered as a web address (`http://192.168.2.176/`) failed with "getaddrinfo failed". Scheme, path
+  and user are now stripped; `host:2222` sets the SSH port
+* Fix: a wrong SSH password saved in the vault was reused on every attempt ("Anmeldung abgelehnt") without
+  asking again. A rejected password is now removed from the vault and the password dialog opens again
+* New: "➕ Neu" in the profile settings offers templates – Linux server, **WD My Cloud (OS 5)** (user `sshd`,
+  password, no daemon, start in `/shares`) and **Synology (DSM)** – with a short setup hint. The SSH user field has
+  a tooltip, and a rejected login now asks whether the SSH user is right
+
 ## 6.2.0 Beta 2
 
 * Fix: cancelling a download in SSH-only mode froze until the connection was closed. paramiko requested the
