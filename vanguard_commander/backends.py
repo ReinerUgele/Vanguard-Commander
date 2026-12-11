@@ -189,8 +189,11 @@ class DaemonBackend:
         p = self._call("EXEC", params, wait=timeout + 30)
         return ExecResult(int(p.get("rc", -1)), p.get("stdout", ""), p.get("stderr", ""), bool(p.get("truncated")))
 
-    def list_dir(self, path: str) -> list[dict]:
-        return self._call("LIST", {"path": path}, wait=60)["entries"]
+    def list_dir(self, path: str, quiet: bool = False) -> list[dict]:
+        params = {"path": path}
+        if quiet:
+            params["quiet"] = True      # automatisches Nachsehen nicht ins Daemon-Protokoll schreiben
+        return self._call("LIST", params, wait=60)["entries"]
 
     def scan(self, path: str) -> tuple[list[dict], list[str]]:
         p = self._call("SCAN", {"path": path}, wait=300)
@@ -532,7 +535,7 @@ class SshBackend:
         finally:
             chan.close()
 
-    def list_dir(self, path: str) -> list[dict]:
+    def list_dir(self, path: str, quiet: bool = False) -> list[dict]:
         sftp = self.conn.open_sftp()
         try:
             entries = []

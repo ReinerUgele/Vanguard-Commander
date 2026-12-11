@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.3.0 Beta 1
+# Vanguard Commander 6.4.0 Beta 1
 
 Fernverwaltung für Linux-Server: Dateien, Docker und Compose, Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
 Läuft als eigenständiges Programm unter **Windows, macOS und Linux**.
@@ -128,12 +128,33 @@ bleibt ab 8 MB eine versteckte Teildatei liegen – beim nächsten Mal geht es d
 Geschwindigkeit, Restzeit und Dauer. Kleine Dateien laufen zu dritt gleichzeitig, große nacheinander.
 Datum und Uhrzeit der Dateien bleiben erhalten.
 
+**Automatisch aktualisieren:** Neue, geänderte und gelöschte Dateien erscheinen von selbst – lokal sofort, auf dem
+Server nach spätestens 5 Sekunden. Markierung und Position bleiben erhalten. Abschaltbar mit dem Knopf **„Auto“**
+neben „Neu laden“.
+
 **Verschieben:** Rechtsklick → „Verschieben“, **Umschalt+F6** oder mit gedrückter **Umschalt-Taste ziehen**.
 Die Quelle wird je Datei erst gelöscht, wenn sie vollständig angekommen ist.
 
 **Auf dem Server kopieren/verschieben:** Auf der Server-Seite **Strg+X** (ausschneiden) oder **Strg+C** (kopieren),
 in den Zielordner wechseln, **Strg+V**. Das erledigt der Server selbst – nichts läuft durchs Netz. Verschieben auf
 derselben Platte ist sofort fertig, beim Kopieren zeigt das Fenster Fortschritt und Restzeit.
+
+## Ordner synchronisieren
+
+Im Reiter **🔁 Sync** – oder per **Rechtsklick → „Ordner synchronisieren mit …“** im Dateien-Reiter – verbindest du
+einen beliebigen Ordner auf dem PC mit einem beliebigen Ordner auf einem Server (Mini PC, vServer, NAS …).
+„**Diese beiden Ordner synchron halten**“ nimmt direkt den links und rechts geöffneten Ordner.
+
+* **Erster Abgleich:** festlegen, welche Seite das Original ist (z. B. „Server ist das Original“) – die andere wird
+  daran angeglichen; vorher zeigt der Commander, was passiert, und fragt. Oder „Zusammenführen“ (nichts löschen).
+* **Richtung:** beidseitig, nur hochladen oder nur herunterladen; Löschungen übertragen oder „nie löschen“ (Sicherung)
+* **Wann:** bei Änderung (lokal sofort, Server alle 30 s), alle X Minuten oder nur von Hand; **Pause** hält auch über
+  Neustarts
+* **Sicher:** SHA-256 je Datei, erst unter Zwischennamen schreiben, auf der Zielseite prüfen, dann umbenennen.
+  Beidseitig geändert → beide Fassungen bleiben („… (Konflikt helheim …)“). Überschriebenes und Gelöschtes kommt in
+  den Sync-Papierkorb (`.vanguard-sync/papierkorb`, 30 Tage). **Notbremse** ab 50 Dateien bzw. 20 %.
+* **Ausschlüsse:** `.git/`, `__pycache__/`, `*.tmp` usw. immer; eigene Muster je Paar (z. B. `pruefkatalog/`)
+* Ein Paar gleicht ab, solange der Commander mit dem Server des Paars verbunden ist.
 
 ## NAS-Geräte
 

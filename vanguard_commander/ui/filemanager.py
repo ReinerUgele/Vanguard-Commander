@@ -19,9 +19,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QFile, QMimeData, QStandardPaths, QStorageInfo, Qt, QTimer, QUrl
+from PyQt6.QtCore import (
+    QEvent, QFile, QFileSystemWatcher, QItemSelectionModel, QMimeData, QStandardPaths, QStorageInfo, Qt, QTimer, QUrl,
+)
 from PyQt6.QtGui import QColor, QDrag, QGuiApplication
 from PyQt6.QtWidgets import (
+    QApplication,
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -29,7 +32,7 @@ from PyQt6.QtWidgets import (
 from .. import protocol
 from .. import search as fsearch
 from ..servercopy import PasteError, check_paste, paste_job
-from ..transfer import download_job, fmt_duration, upload_job
+from ..transfer import delete_local_job, download_job, fmt_duration, local_delete_problem, upload_job
 from ..presets import groups_in_order
 from .dialogs import FileEditorDialog, TransferDialog
 from .theme import BLUE, GREEN, RED, YELLOW, button, fmt_bytes, icon_button, set_icon_button
@@ -39,6 +42,7 @@ MIME_REMOTE = "application/x-vanguard-remote"
 MIME_LOCAL = "application/x-vanguard-local"
 MID_W = 46  # schmaler Mittelstreifen mit den Pfeil-Knöpfen
 MOD = "Cmd" if sys.platform == "darwin" else "Strg"
+AUTO_REMOTE_MS = 5000      # so oft schaut die Server-Seite nach Änderungen (nur wenn sichtbar und frei)
 
 
 class SortItem(QTableWidgetItem):
@@ -165,8 +169,22 @@ class FileManagerTab(QWidget):
         self._search_task: dict[bool, object] = {False: None, True: None}
         self._pending_select: dict[bool, str] = {False: "", True: ""}         # nach dem Laden markieren
         self._clip: dict | None = None        # Server-Zwischenablage (Strg+X / Strg+C → Strg+V)
+        # automatisch aktualisieren: lokal meldet das System Änderungen, auf dem Server wird nachgesehen
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._local_changed)
+        self._local_timer = QTimer(self)
+        self._local_timer.setSingleShot(True)
+        self._local_timer.timeout.connect(self._auto_local)
+        self._local_dirty = False
+        self._remote_sig: tuple = ()
+        self._remote_polling = False
+        self._remote_tick = 0
+        self._remote_timer = QTimer(self)
+        self._remote_timer.setInterval(AUTO_REMOTE_MS)
+        self._remote_timer.timeout.connect(self._auto_remote)
         self._build()
         self.refresh_local()
+        self._remote_timer.start()
 
     # --- Aufbau ------------------------------------------------------------------------
     def _build(self):
@@ -188,6 +206,8 @@ class FileManagerTab(QWidget):
         self.l_path.setToolTip(f"Pfad eingeben und Enter ({MOD}+L)")
         nav.addWidget(icon_button("up", self.local_up, BLUE, "Eine Ebene höher (Rücktaste oder Alt+↑)"))
         nav.addWidget(icon_button("refresh", self.refresh_local, GREEN, "Neu laden (F5)"))
+        self.l_auto = self._auto_button()
+        nav.addWidget(self.l_auto)
         vl.addLayout(nav)
         vl.addLayout(self._search_row(False))
         self.l_table = self._table(["Name", "Größe", "Geändert"], remote=False)
@@ -231,6 +251,8 @@ class FileManagerTab(QWidget):
         self.r_path.setToolTip(f"Pfad auf dem Server eingeben und Enter ({MOD}+L)")
         nav.addWidget(icon_button("up", self.remote_up, BLUE, "Eine Ebene höher (Rücktaste oder Alt+↑)"))
         nav.addWidget(icon_button("refresh", self.refresh_remote, GREEN, "Neu laden (F5)"))
+        self.r_auto = self._auto_button()
+        nav.addWidget(self.r_auto)
         vr.addLayout(nav)
         vr.addLayout(self._search_row(True))
         self.r_table = self._table(["Name", "Größe", "Geändert", "Rechte", "Besitzer"], remote=True)
@@ -278,6 +300,133 @@ class FileManagerTab(QWidget):
         for w in (self.l_path, self.r_path, self.l_filter, self.r_filter):
             w.installEventFilter(self)
         self.rebuild_sidebar()
+
+    def _auto_button(self):
+        from PyQt6.QtWidgets import QPushButton
+        b = QPushButton("Auto")
+        b.setCheckable(True)
+        b.setChecked(self.auto_refresh_enabled())
+        b.setToolTip("Automatisch aktualisieren: neue, geänderte und gelöschte Dateien erscheinen von selbst.\n"
+                     f"Lokal sofort, auf dem Server spätestens nach {AUTO_REMOTE_MS // 1000} s. "
+                     "Markierung und Position in der Liste bleiben erhalten.\nGilt für beide Seiten.")
+        b.setStyleSheet("QPushButton { background-color: #242830; color: #7f848e; border: 1px solid #3a414c; "
+                        "border-radius: 4px; padding: 3px 7px; font-weight: 600; }"
+                        f"QPushButton:checked {{ background-color: #1d2a22; color: {GREEN}; border-color: #335f3b; }}")
+        b.setMinimumHeight(30)
+        b.toggled.connect(self.set_auto_refresh)
+        return b
+
+    def auto_refresh_enabled(self) -> bool:
+        return bool(self.main.config.data.get("auto_refresh", True))
+
+    def set_auto_refresh(self, on: bool):
+        self.main.config.data["auto_refresh"] = bool(on)
+        try:
+            self.main.config.save()
+        except Exception:  # noqa: BLE001
+            pass
+        for b in (getattr(self, "l_auto", None), getattr(self, "r_auto", None)):
+            if b is not None and b.isChecked() != on:
+                b.blockSignals(True)
+                b.setChecked(on)
+                b.blockSignals(False)
+        self._watch_local()
+        if on:
+            self.refresh_local()
+            self.refresh_remote()
+
+    # --- automatisch aktualisieren ------------------------------------------------------
+    def _watch_local(self):
+        dirs = self._watcher.directories()
+        if dirs:
+            self._watcher.removePaths(dirs)
+        if self.auto_refresh_enabled() and self.local_path.is_dir():
+            self._watcher.addPath(str(self.local_path))
+
+    def _busy_ui(self) -> bool:
+        """Nicht dazwischenfunken, während die Maus gedrückt ist (Ziehen, Markieren) oder ein Menü offen ist."""
+        return QApplication.mouseButtons() != Qt.MouseButton.NoButton or QApplication.activePopupWidget() is not None
+
+    def _hidden(self) -> bool:
+        win = self.window()
+        return not self.isVisible() or (win is not None and win.isMinimized())
+
+    def _local_changed(self, path: str):
+        if Path(path) != self.local_path:
+            return
+        if not self._local_timer.isActive():
+            # bei laufender Übertragung in diesen Ordner nicht ständig neu zeichnen
+            self._local_timer.start(3000 if getattr(self.main, "transfers_running", 0) else 600)
+
+    def _auto_local(self):
+        if not self.auto_refresh_enabled() or self._search[False] is not None:
+            return
+        if self._hidden() or self._busy_ui():
+            self._local_dirty = True
+            self._local_timer.start(1500)
+            return
+        self._local_dirty = False
+        self.refresh_local()
+
+    def _auto_remote(self):
+        b = self.main.backend
+        if b is None or not self.auto_refresh_enabled() or self._remote_polling or self._search[True] is not None:
+            return
+        if self._hidden() or self._busy_ui():
+            return
+        self._remote_tick += 1
+        many = len(self._remote_entries) > 3000
+        if (many or getattr(self.main, "transfers_running", 0)) and self._remote_tick % 3:
+            return                         # große Ordner / laufende Übertragung: nur alle 15 s
+        path = self.remote_path
+        self._remote_polling = True
+
+        def ok(entries):
+            self._remote_polling = False
+            if path != self.remote_path or self._search[True] is not None or self._busy_ui():
+                return
+            if self._signature(entries) != self._remote_sig:
+                self._fill_remote(path, entries)
+
+        def fail(_exc):
+            self._remote_polling = False   # still: das normale Aktualisieren meldet Fehler
+
+        self.main.tasks.run(b.list_dir, path, quiet=True, on_ok=ok, on_fail=fail)
+
+    @staticmethod
+    def _signature(entries: list[dict]) -> tuple:
+        return tuple(sorted((e["name"], e.get("size"), e.get("mtime"), e.get("mode"), e.get("owner"),
+                             e.get("target")) for e in entries))
+
+    def _keep_view(self, t: QTableWidget):
+        """Markierung, aktuelle Zeile und Bildlaufposition merken – nach dem Neuzeichnen wiederherstellen."""
+        sel = {t.item(i.row(), 0).data(ROLE).get("name") for i in t.selectedIndexes()
+               if i.column() == 0 and t.item(i.row(), 0) is not None}
+        cur = t.item(t.currentRow(), 0) if t.currentRow() >= 0 else None
+        cur_name = cur.data(ROLE).get("name") if cur is not None else None
+        scroll = t.verticalScrollBar().value()
+
+        def restore():
+            if not sel and cur_name is None:
+                t.verticalScrollBar().setValue(scroll)
+                return
+            t.blockSignals(True)
+            t.clearSelection()
+            mode = t.selectionMode()
+            t.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+            for r in range(t.rowCount()):
+                it = t.item(r, 0)
+                if it is None or it.data(ROLE).get("parent"):
+                    continue
+                name = it.data(ROLE).get("name")
+                if name in sel:
+                    t.selectRow(r)
+                if name == cur_name:
+                    t.setCurrentCell(r, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+            t.setSelectionMode(mode)
+            t.blockSignals(False)
+            t.verticalScrollBar().setValue(scroll)
+        return restore
 
     def _search_row(self, remote: bool) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -605,6 +754,11 @@ class FileManagerTab(QWidget):
             self.start_search(False, st["query"], st["root"])
             return
         t = self.l_table
+        same = getattr(self, "_shown_local", None) == self.local_path
+        restore = self._keep_view(t) if same else None
+        if not same:
+            self._shown_local = self.local_path
+            self._watch_local()
         self.l_path.setText(str(self.local_path))
         t.setSortingEnabled(False)
         t.setRowCount(0)
@@ -633,6 +787,8 @@ class FileManagerTab(QWidget):
         except Exception:  # noqa: BLE001
             free = ""
         self.l_status.setText(f"{len(entries)} Einträge{free}")
+        if restore is not None:
+            restore()
         self._apply_pending_select(False)
 
     # --- Server --------------------------------------------------------------------------
@@ -686,6 +842,10 @@ class FileManagerTab(QWidget):
         if path != self.remote_path or self._search[True] is not None:
             return  # inzwischen woanders hin navigiert oder eine Suche gestartet
         t = self.r_table
+        same = getattr(self, "_shown_remote", None) == path
+        restore = self._keep_view(t) if same else None
+        self._shown_remote = path
+        self._remote_sig = self._signature(entries)
         t.setSortingEnabled(False)
         t.setRowCount(0)
         self._remote_entries = {}
@@ -704,6 +864,8 @@ class FileManagerTab(QWidget):
         self._filter(t, self.r_filter.text())
         self.r_status.setText(self.main.masker.text(
             f"{len(entries)} Einträge · {self.main.backend.label if self.main.backend else ''}"))
+        if restore is not None:
+            restore()
         self._apply_pending_select(True)
 
     # --- Suche über Unterordner ----------------------------------------------------------
@@ -788,6 +950,10 @@ class FileManagerTab(QWidget):
         self._search_task[remote] = task
 
     def _show_results(self, remote: bool, state: dict, res: dict):
+        if remote:
+            self._shown_remote = None
+        else:
+            self._shown_local = None
         _f, _scope, _btn, status, t = self._search_widgets(remote)
         folder = self.remote_path if remote else str(self.local_path)
         masked = self.main.masker.text if remote else (lambda x: x)
@@ -815,6 +981,10 @@ class FileManagerTab(QWidget):
 
     def _leave_search(self, remote: bool):
         """Suche verwerfen, ohne die Liste neu zu laden (die Navigation lädt ohnehin)."""
+        if remote:
+            self._shown_remote = None
+        else:
+            self._shown_local = None
         if self._search[remote] is None and not self._running(remote):
             return
         if self._running(remote):
@@ -932,6 +1102,20 @@ class FileManagerTab(QWidget):
             m.addSeparator()
             m.addAction("🗑️ Löschen" if remote else "🗑️ In den Papierkorb", lambda: self.delete(remote))
             m.addSeparator()
+        # Synchronisation
+        if not remote:
+            src = sel[0]["full"] if len(sel) == 1 and sel[0]["dir"] else str(self.local_path)
+            m.addAction(f"🔁 Ordner synchronisieren mit … ({Path(src).name or src})",
+                        lambda: self.main.sync_tab.new_pair(local=src))
+        elif self.main.backend is not None:
+            src = sel[0]["full"] if len(sel) == 1 and sel[0]["dir"] else self.remote_path
+            m.addAction(f"🔁 Ordner synchronisieren mit … ({posixpath.basename(src) or src})",
+                        lambda: self.main.sync_tab.new_pair(remote=src, profile=self.main.current_profile_name()))
+        if self.main.backend is not None:
+            m.addAction("🔁 Diese beiden Ordner synchron halten (links ⇄ rechts)",
+                        lambda: self.main.sync_tab.new_pair(local=str(self.local_path), remote=self.remote_path,
+                                                            profile=self.main.current_profile_name()))
+        m.addSeparator()
         if remote and self._clip:
             verb = "verschieben" if self._clip["move"] else "kopieren"
             m.addAction(f"📥 Einfügen – {len(self._clip['paths'])} Element(e) hierher {verb}\t{MOD}+V",
@@ -1056,9 +1240,59 @@ class FileManagerTab(QWidget):
                 ok = res[0] if isinstance(res, tuple) else bool(res)
                 if not ok:
                     failed.append(d["full"])
-            if failed:
-                QMessageBox.warning(self, "Papierkorb", "Konnte nicht in den Papierkorb verschieben:\n" + "\n".join(failed))
             self.refresh_local()
+            if failed:
+                self._delete_local_for_good(failed)
+
+    def _delete_local_for_good(self, paths: list[str]):
+        """Laufwerke ohne Papierkorb (USB-/externe Platten, Netzlaufwerke) oder zu große Ordner:
+        nach ausdrücklicher Rückfrage endgültig löschen – im Hintergrund, abbrechbar."""
+        problems = [p for p in (local_delete_problem(Path(x)) for x in paths) if p]
+        if problems:
+            QMessageBox.warning(self, "Löschen gesperrt", "\n".join(problems))
+            return
+        lst = "\n".join(f"• {p}" for p in paths[:8]) + (f"\n… und {len(paths) - 8} weitere" if len(paths) > 8 else "")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Kein Papierkorb")
+        box.setText(f"Konnte nicht in den Papierkorb verschieben:\n\n{lst}")
+        box.setInformativeText("Häufige Gründe:\n"
+                               "• Der Ordner ist größer, als der Papierkorb dieses Laufwerks fassen darf "
+                               "(typisch bei großen Bilderserien)\n"
+                               "• Der Papierkorb ist für dieses Laufwerk ausgeschaltet\n"
+                               "• Eine Datei darin ist gerade in einem anderen Programm geöffnet\n"
+                               "• USB-, externe oder Netzlaufwerke haben oft keinen Papierkorb\n\n"
+                               "Endgültig löschen? Das lässt sich nicht rückgängig machen.")
+        yes = box.addButton("Endgültig löschen", QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+        dlg = TransferDialog(self, "Endgültig löschen")
+        dlg.bar.setRange(0, 0)
+        dlg.btn_min.setVisible(False)
+
+        def done(res):
+            dlg.accept()
+            self.refresh_local()
+            msg = f"Endgültig gelöscht: {res['files']} Datei(en) in {len(paths)} Element(en)" + \
+                (" – abgebrochen" if res["cancelled"] else "")
+            if res["errors"]:
+                self.main.log(msg + f", {len(res['errors'])} Fehler:\n" + "\n".join(res["errors"]), error=True)
+                QMessageBox.warning(self, "Löschen", f"{len(res['errors'])} Fehler:\n\n" + "\n".join(res["errors"][:15]))
+            else:
+                self.main.log(msg + " ✔")
+
+        def fail(exc):
+            dlg.accept()
+            self.refresh_local()
+            QMessageBox.warning(self, "Löschen", str(exc))
+
+        task = self.main.tasks.run(delete_local_job, list(paths), with_task=True, on_ok=done, on_fail=fail,
+                                   on_progress=dlg.on_progress)
+        dlg.cancel_requested.connect(task.cancel)
+        dlg.exec()
 
     def _apt_upgrade(self):
         if QMessageBox.question(self, "apt upgrade", "Alle Pakete auf dem Server aktualisieren (apt-get upgrade -y)?") \

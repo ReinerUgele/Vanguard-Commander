@@ -382,3 +382,74 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
             errors.append(f"Leere Ordner auf dem Server nicht entfernt: {exc}")
     return {"count": len(plan), "skipped": skipped, "resumed": resumed, "errors": errors,
             "cancelled": task.cancelled(), "moved": moved[0]}
+
+
+# ============================================================================ Lokal endgültig löschen
+def local_delete_problem(path: Path) -> str:
+    """Sperre für offensichtlich fatale Ziele (Laufwerkswurzel, Benutzerordner)."""
+    p = Path(path).resolve()
+    if p == Path(p.anchor) or str(p) == p.anchor:
+        return f"{p} ist eine Laufwerkswurzel – wird nicht gelöscht."
+    if p == Path.home().resolve():
+        return f"{p} ist dein Benutzerordner – wird nicht gelöscht."
+    return ""
+
+
+def delete_local_job(paths: list[str], task) -> dict:
+    """Endgültig löschen (für Laufwerke ohne Papierkorb, z. B. USB-Platten). Schreibgeschützte Dateien
+    werden vorher beschreibbar gemacht. Gibt gelöschte Dateien und Fehler zurück."""
+    import shutil
+    import stat as _stat
+
+    errors: list[str] = []
+    done = [0]
+    last = [0.0]
+
+    def tick(name: str) -> None:
+        done[0] += 1
+        now = time.monotonic()
+        if now - last[0] > 0.2:
+            last[0] = now
+            task.progress.emit(("text", f"Lösche … {done[0]} Dateien · {name}"))
+
+    def on_error(func, p, exc_info=None):
+        try:
+            os.chmod(p, _stat.S_IWRITE | _stat.S_IREAD)      # Windows: Schreibschutz-Attribut
+            func(p)
+        except OSError as exc:
+            errors.append(f"{p}: {exc}")
+
+    for raw in paths:
+        if task.cancelled():
+            break
+        p = Path(raw)
+        if problem := local_delete_problem(p):
+            errors.append(problem)
+            continue
+        try:
+            if p.is_dir() and not p.is_symlink():
+                for cur, _dirs, files in os.walk(p, topdown=False):
+                    if task.cancelled():
+                        break
+                    for f in files:
+                        fp = os.path.join(cur, f)
+                        try:
+                            os.remove(fp)
+                        except OSError:
+                            on_error(os.remove, fp)
+                        tick(f)
+                    try:
+                        os.rmdir(cur)
+                    except OSError:
+                        on_error(os.rmdir, cur)
+                if p.exists() and not task.cancelled():
+                    shutil.rmtree(p, onerror=on_error)
+            else:
+                try:
+                    os.remove(p)
+                except OSError:
+                    on_error(os.remove, str(p))
+                tick(p.name)
+        except OSError as exc:
+            errors.append(f"{p}: {exc}")
+    return {"files": done[0], "errors": errors, "cancelled": task.cancelled()}

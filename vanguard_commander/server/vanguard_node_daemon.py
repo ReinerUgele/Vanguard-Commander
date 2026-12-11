@@ -47,7 +47,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-VERSION = "5.2.0"
+VERSION = "5.2.1"
 PROTOCOL = 5
 
 
@@ -284,6 +284,13 @@ def handle_stream(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> 
     except OSError:
         client_gone = True
     finally:
+        if not client_gone:
+            # Ausgabe zu heißt nicht „fertig“: cp/mv schließen stdout kurz vor dem Ende. Erst warten,
+            # sonst trifft das SIGTERM den Prozess in seinen letzten Millisekunden (rc -15).
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
         _kill_group(proc)
         proc.wait()
         proc.stdout.close()

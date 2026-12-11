@@ -1,5 +1,49 @@
 # Changelog
 
+## 6.4.0 Beta 1
+
+* Review fixes: a file that cannot be read (locked by another program, no permission) is skipped instead of
+  breaking the whole run; cancelling while the sync is still reading changes nothing; names that cannot exist on
+  this PC (Windows: `: ? * < > | "`, CON/NUL …, trailing dot; Windows/macOS: names differing only in upper/lower
+  case) are skipped instead of failing on every run; long paths (> 260 characters) work on Windows; only the top
+  folder of a pair is watched (on Windows a watched folder cannot be renamed or deleted in Explorer); an exclusion
+  without "/" (e.g. `_archiv`) now also matches folders, like .gitignore
+* New: **"Erster Abgleich"** in the pair dialog – choose which side is the original: "Server ist das Original"
+  (the PC is aligned to it), "PC ist das Original" (the server is aligned), or "Zusammenführen" (merge, nothing
+  deleted). Aligning replaces differing files and moves files that exist only on the other side to its sync recycle
+  bin. The Commander always shows what would happen and asks first. Afterwards the normal direction applies. Applies
+  again when the folders of a pair are changed
+* Safety (after the first real test): **open databases are never touched** – SQLite work files (`-wal`, `-shm`,
+  `-journal`) are never synced, and a database with such a file next to it is skipped until it is closed
+* Safety: **first sync of a pair** with more than 1,000 files or 2 GB stops and asks first ("stimmen die beiden
+  Ordner?")
+* Fix: a file that was fetched and then vanished on the other side during the same run was sent back as "new" on
+  the next run. Now it counts as deleted there. The run log now records the checksum actually transferred
+* New: **folder synchronisation** – new tab "🔁 Sync". Keep any folder on the PC in sync with any folder on a server
+  (any profile: mini PC, vServer, NAS). Create pairs in the tab or by right-click in the file tab ("Ordner
+  synchronisieren mit …", or "Diese beiden Ordner synchron halten" for the folders shown left and right).
+  Per pair: direction (both ways / only up / only down), transfer deletions or "never delete" (backups), own
+  exclusions (e.g. folders that must never be synced), trigger (on change / every X minutes / manual), pause that
+  survives restarts. Pairs run while the Commander is connected to their server.
+* Safety: three-way comparison with SHA-256 per file (only each side's own clock counts), files are written under a
+  temporary name, the checksum is recomputed on the target side, then renamed into place – never a half or wrong
+  file at the target. Both sides changed → both versions are kept ("… (Konflikt helheim 2026-12-10 19-12).md").
+  Overwritten and deleted files go to a sync recycle bin (`.vanguard-sync/papierkorb/<date>/`, 30 days). A deletion
+  is only transferred if the other side is unchanged. Emergency brake: more than 50 files or 20 % to delete/overwrite
+  → stops and asks. Log per run with checksums. Works with the daemon and over plain SSH (NAS/BusyBox).
+
+## 6.3.0 Beta 2 (not released separately – included in 6.4.0 Beta 1)
+
+* Fix (daemon 5.2.1): copying on the server (Ctrl+C → Ctrl+V) could rarely end with "return code -15" – the daemon
+  ended the copy process in its last milliseconds after its output closed. It now waits for the process to finish
+* New: **automatic refresh** – new, changed and deleted files appear by themselves: locally at once (the system
+  reports changes), on the server within 5 s (a quiet listing, only while the file tab is visible and nothing is
+  being dragged; large folders and running transfers every 15 s). Selection and scroll position stay. Toggle with
+  the "Auto" button next to Refresh (on by default, saved)
+* Fix: deleting local folders failed when the recycle bin refused them – folder larger than the bin may hold
+  (typical for big image series), bin switched off for the drive, or drives without a bin (USB/network). The Commander now offers to delete them for good (with confirmation, in the background,
+  cancellable; read-only files included). Drive roots and the home folder are refused
+
 ## 6.3.0 Beta 1
 
 All changes since 6.2.0 Beta 2 (an earlier build of this state was published briefly as 6.2.0 Beta 3).

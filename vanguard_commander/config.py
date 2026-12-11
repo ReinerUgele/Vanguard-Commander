@@ -125,6 +125,36 @@ def clean_host(raw: str) -> tuple[str, int | None]:
     return h.strip(), port
 
 
+SYNC_DIRECTIONS = ("both", "up", "down")
+SYNC_TRIGGERS = ("change", "interval", "manual")
+
+
+def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
+    """Ein Sync-Paar: lokaler Ordner ↔ Ordner auf dem Server eines Profils."""
+    if not isinstance(raw, dict):
+        return None
+    pid = str(raw.get("id") or "").strip()
+    local = str(raw.get("local") or "").strip()
+    remote = str(raw.get("remote") or "").strip().rstrip("/") or "/"
+    profile = str(raw.get("profile") or "").strip()
+    if not (pid and local and profile and remote.startswith("/")):
+        return None
+    return {
+        "id": pid,
+        "name": str(raw.get("name") or "").strip() or Path(local).name or pid,
+        "local": local,
+        "profile": profile,
+        "remote": remote,
+        "direction": raw.get("direction") if raw.get("direction") in SYNC_DIRECTIONS else "both",
+        "propagate_deletes": bool(raw.get("propagate_deletes", True)),
+        "excludes": [str(x).strip() for x in raw.get("excludes") or [] if str(x).strip()],
+        "trigger": raw.get("trigger") if raw.get("trigger") in SYNC_TRIGGERS else "change",
+        "interval_min": max(1, _as_int(raw.get("interval_min"), 15)),
+        "paused": bool(raw.get("paused", False)),
+        "initial": raw.get("initial") if raw.get("initial") in ("merge", "remote", "local") else "merge",
+    }
+
+
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(value)
@@ -175,6 +205,8 @@ class AppConfig:
             "profiles": profiles,
             "custom_commands": cmds,
             "terminal_font_size": _as_int(raw.get("terminal_font_size"), 11),
+            "auto_refresh": bool(raw.get("auto_refresh", True)),
+            "sync_pairs": [p for p in (normalize_sync_pair(x) for x in raw.get("sync_pairs") or []) if p],
         }
 
     @staticmethod

@@ -36,6 +36,7 @@ class _Handle(SFTPHandle):
 
 class _SFTP(SFTPServerInterface):
     root = ""
+    allow_exec = False
 
     def _p(self, path: str) -> str:
         return os.path.join(self.root, self.canonicalize(path).lstrip("/"))
@@ -146,12 +147,38 @@ class _Server(paramiko.ServerInterface):
     def check_channel_request(self, kind, chanid):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
+    def check_channel_exec_request(self, channel, command):
+        """Nur für Tests mit root="/": Befehle laufen echt in bash (wie auf einem Linux-Server)."""
+        if not _SFTP.allow_exec:
+            return False
+
+        def run():
+            import subprocess
+            try:
+                p = subprocess.run(["bash", "-c", command.decode("utf-8", "surrogateescape")],
+                                   capture_output=True, timeout=600)
+                channel.sendall(p.stdout)
+                if p.stderr:
+                    channel.sendall_stderr(p.stderr)
+                channel.send_exit_status(p.returncode)
+            except Exception:  # noqa: BLE001
+                try:
+                    channel.send_exit_status(255)
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                channel.close()
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
 
 class StubServer:
     """Startet einen SFTP-Server für ``root`` und liefert verbundene paramiko-Clients."""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, allow_exec: bool = False):
         _SFTP.root = root
+        _SFTP.allow_exec = allow_exec
         self.key = paramiko.RSAKey.generate(2048)
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))

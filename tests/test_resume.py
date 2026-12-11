@@ -202,6 +202,27 @@ class SshResumeTest(unittest.TestCase):
         self.assertEqual((self.srv_root / "abbruch" / "a.bin").read_bytes(), big)
 
 
+class LocalDeleteTest(unittest.TestCase):
+    def test_delete_for_good(self):
+        tmp = Path(tempfile.mkdtemp(prefix="vg-del-"))
+        d = tmp / "Mond27022026"
+        (d / "a" / "b").mkdir(parents=True)
+        for i in range(30):
+            (d / ("a/b" if i % 2 else "a") / f"f{i}.tif").write_bytes(b"x" * 10)
+        ro = d / "a" / "schreibgeschuetzt.txt"
+        ro.write_text("x")
+        os.chmod(ro, 0o444)
+        res = transfer.delete_local_job([str(d)], FakeTask())
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["files"], 31)
+        self.assertFalse(d.exists())
+
+    def test_refuses_roots(self):
+        self.assertTrue(transfer.local_delete_problem(Path(Path.home().anchor)))
+        self.assertTrue(transfer.local_delete_problem(Path.home()))
+        self.assertEqual(transfer.local_delete_problem(Path.home() / "irgendwas"), "")
+
+
 class SshMoveTest(unittest.TestCase):
     def setUp(self):
         from sftp_stub import StubServer

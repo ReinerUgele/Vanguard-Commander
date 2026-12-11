@@ -24,6 +24,7 @@ from .docker_tab import DockerTab
 from .filemanager import FileManagerTab
 from .firewall_tab import FirewallTab
 from .log_tab import LogTab
+from .sync_tab import SyncTab
 from .terminal import TerminalTab
 from .theme import GREEN, GREY, RED, YELLOW, button
 from .workers import TaskPool, error_text
@@ -100,11 +101,13 @@ class MainWindow(QMainWindow):
         self.firewall = FirewallTab(self)
         self.terminal = TerminalTab(self)
         self.log_tab = LogTab(self)
+        self.sync_tab = SyncTab(self)
         self.tabs.addTab(self.files, "📁 Dateien")
         self.tabs.addTab(self.docker, "🐳 Docker")
         self.tabs.addTab(self.firewall, "🔥 Firewall")
         self.tabs.addTab(self.terminal, "💻 Terminal")
         self.tabs.addTab(self.log_tab, "📋 Protokoll")
+        self.tabs.addTab(self.sync_tab, "🔁 Sync")
         self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs)
         self._update_key_label()
@@ -120,7 +123,7 @@ class MainWindow(QMainWindow):
         sc("Ctrl+,", self.open_settings)
         sc("Ctrl+PgDown", lambda: self.tabs.setCurrentIndex((self.tabs.currentIndex() + 1) % self.tabs.count()))
         sc("Ctrl+PgUp", lambda: self.tabs.setCurrentIndex((self.tabs.currentIndex() - 1) % self.tabs.count()))
-        for i in range(5):
+        for i in range(6):
             sc(f"Ctrl+{i + 1}", lambda i=i: self._goto_tab(i))
         sc("Ctrl+P", lambda: (self.prof_combo.setFocus(), self.prof_combo.showPopup()))
         sc("Ctrl+Shift+P", self.privacy_btn.toggle)
@@ -142,7 +145,7 @@ class MainWindow(QMainWindow):
             ("Allgemein", ""),
             (f"{mod}+K / {mod}+Umschalt+K", "Verbinden / Trennen"),
             (f"{mod}+P", "Profil wählen"),
-            (f"{mod}+1 … 5", "Reiter Dateien, Docker, Firewall, Terminal, Protokoll"),
+            (f"{mod}+1 … 6", "Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync"),
             (f"{mod}+Bild↑ / Bild↓", "Vorheriger / nächster Reiter (auch aus dem Terminal)"),
             (f"{mod}+,", "Einstellungen"),
             (f"{mod}+Umschalt+P", "Datenschutz-Modus für Screenshots ein/aus"),
@@ -514,6 +517,7 @@ class MainWindow(QMainWindow):
             self._mode(f"🔸 {backend.label}", YELLOW, backend.reason)
         self.files.on_connected()
         self.docker.on_connected()
+        self.sync_tab.on_connected()
         self.alive.start()
         self._stat_prev = None
         self._poll_status()
@@ -525,6 +529,8 @@ class MainWindow(QMainWindow):
             self.firewall.refresh()
 
     def disconnect_node(self, quiet: bool = False):
+        if hasattr(self, "sync_tab"):
+            self.sync_tab.on_disconnected()       # laufenden Abgleich sauber abbrechen
         self.alive.stop()
         self.stat_timer.stop()
         self.stat_lbl.setText("")
