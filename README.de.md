@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.4.0 Beta 1
+# Vanguard Commander 6.4.0 Beta 2
 
 Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Docker und Compose, Firewall, Live-Logs,
 Server-Status, mehrere SSH-Terminals.
@@ -117,11 +117,12 @@ Rechts gibt es pro Profil eigene Lesezeichen („➕ Aktuellen Ordner merken“,
 macOS-Finder auf die Server-Seite. Wird auf einer Ordnerzeile abgelegt, landet alles in diesem Ordner, sonst im
 angezeigten. Von links in den Explorer ziehen kopiert lokal. Vor dem Überschreiben wird auf beiden Seiten nachgefragt.
 
-**🔎 Suche:** Tippen ins Filterfeld filtert den angezeigten Ordner. **Enter** (oder „Suchen“) durchsucht zusätzlich
-alle Unterordner – „Ab hier“ oder den ganzen Server bzw. das ganze Laufwerk. `bild` findet alles mit „bild“ im
-Namen, `*.py` sucht genau nach dem Muster, `docs/*.md` auch nach Pfadteilen. Mit den Treffern kannst du direkt
-arbeiten (übertragen, umbenennen, löschen, bearbeiten), Rechtsklick → „Im Ordner anzeigen“ springt hin, Esc beendet
-die Suche. Läuft auch auf NAS-Geräten mit BusyBox.
+**🔎 Suche:** Tippen ins Filterfeld filtert den angezeigten Ordner – Leeren (✕ oder Esc) zeigt wieder alles, der
+Ordner bleibt, wo er ist. **Enter** (oder „Suchen“) durchsucht alle Unterordner – „Ab hier“ oder den ganzen Server
+bzw. das ganze Laufwerk. Die Treffer erscheinen in einem **eigenen Fenster** mit Ordner, Größe und Datum;
+**„Im Ordner anzeigen“** (oder Doppelklick) wechselt dorthin und markiert die Datei, das Fenster bleibt offen.
+`bild` findet alles mit „bild“ im Namen, `*.py` sucht genau nach dem Muster, `docs/*.md` auch nach Pfadteilen.
+Läuft auch auf NAS-Geräten mit BusyBox.
 
 **Übertragen:** Gibt es Dateien am Ziel schon, fragt der Commander: **„Nur neue und geänderte“** (überspringt
 gleich große, nicht ältere Dateien) oder „Alle ersetzen“. Bricht eine große Datei ab (Abbrechen, WLAN weg …),
@@ -152,7 +153,9 @@ einen beliebigen Ordner auf dem PC mit einem beliebigen Ordner auf einem Server 
 * **Wann:** alle X Minuten (Voreinstellung 5), bei Änderung (lokal nach kurzer Zeit, höchstens einmal pro Minute,
   Server alle 5 Minuten) oder nur von Hand; **Pause** hält auch über Neustarts
 * **Sicher:** SHA-256 je Datei, erst unter Zwischennamen schreiben, auf der Zielseite prüfen, dann umbenennen.
-  Beidseitig geändert → beide Fassungen bleiben („… (Konflikt helheim …)“). Überschriebenes und Gelöschtes kommt in
+  Beidseitig geändert → je Paar: **fragen** (Dialog zeigt, welche Fassung neuer ist), Server gewinnt, PC gewinnt
+  oder beide behalten („… (Konflikt helheim …)“). Die unterlegene Fassung kommt immer in den Sync-Papierkorb und
+  lässt sich unter „⚠️ Konflikte → Entschieden“ mit **Rückgängig** zurückholen. Überschriebenes und Gelöschtes kommt in
   den Sync-Papierkorb (`.vanguard-sync/papierkorb`; Frist und **Größengrenze** je Paar, älteste Einträge zuerst raus).
   **Notbremse** ab 50 Dateien bzw. 20 %. **Wiederholt-Wächter:** ändert sich eine Datei ständig (Live-Datenbank,
   Protokoll), hält das Paar an und fragt.

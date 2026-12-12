@@ -1,5 +1,17 @@
 # Changelog
 
+## 6.4.0 Beta 2
+
+* New: **conflicts in two-way pairs** – choose per pair: **ask** (default for new pairs), server wins, PC wins, or
+  keep both (conflict copy). "Ask" shows a decision dialog with size and date of both versions; the newer one is
+  marked (★) and preselected, choosing the older one shows a warning. The version not chosen is **never deleted**: it
+  goes to the sync recycle bin of its side (even if the bin is off). **Undo**: "⚠️ Konflikte → Entschieden →
+  Rückgängig" brings it back, the next run transfers it to the other side. Until you decide, both versions stay
+  unchanged; the same question is not repeated every 5 minutes
+* Change: **search results open in their own window** (name, folder, size, date) with "Im Ordner anzeigen"
+  (double-click), "Öffnen" and "Pfad kopieren". The file list stays where it is – typing or clearing the filter field
+  (✕ / Esc) only filters the current folder and never changes the folder
+
 ## 6.4.0 Beta 1
 
 * New: **folder tree with checkboxes** in the pair dialog (tab "Auswahl") – the source folder, local or on the

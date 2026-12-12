@@ -36,7 +36,7 @@ available, deploys a small signed helper daemon on the server automatically. Wit
 * **Automatic refresh** – new, changed and deleted files appear by themselves (local at once, server within 5 s)
 * **Transfers** that resume after an interruption, "only new and changed files", time estimate, small files in
   parallel, file dates kept
-* **Folder sync** PC ⇄ server: both ways or one way, SHA-256 per file, conflict copies, sync recycle bin with size
+* **Folder sync** PC ⇄ server: both ways or one way, SHA-256 per file, conflict decision with undo, sync recycle bin with size
   limit, emergency brake, preview before the first run, folder tree with checkboxes, safe default exclusions
   (caches, environments, secrets, OS files), `.gitignore` support
 * **Move** between local and server (Shift+F6, Shift-drag) and **copy/move on the server itself** with

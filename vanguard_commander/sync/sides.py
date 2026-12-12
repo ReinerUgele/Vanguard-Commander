@@ -301,6 +301,24 @@ class LocalSide(Side):
                 out.append((f"{d.name}/{x.name}", _du(x)))
         return out
 
+    def exists(self, rel: str) -> bool:
+        return os.path.lexists(self.abs(rel))
+
+    def _trash_file(self, stamp: str, rel: str) -> Path:
+        return self.trash_dir / Path(*stamp.split("/")) / Path(*rel.split("/"))
+
+    def trash_has(self, stamp: str, rel: str) -> bool:
+        return _STAMP.match(stamp) is not None and self._trash_file(stamp, rel).is_file()
+
+    def restore_trash(self, stamp: str, rel: str) -> None:
+        """Fassung aus dem Papierkorb zurück an ihren Platz kopieren (die Kopie im Papierkorb bleibt)."""
+        src = self._trash_file(stamp, rel)
+        dst = self.abs(rel)
+        Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(dst).with_name(f".{Path(dst).name}.vanguard-part")
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+
     def remove_trash_entry(self, stamp: str) -> None:
         target = self.trash_dir / Path(*stamp.strip("/").split("/"))
         shutil.rmtree(target, ignore_errors=True)
@@ -537,6 +555,26 @@ class RemoteSide(Side):
         used = {st[:10] for st in sizes}
         entries += [(d + "/", 0) for d in sorted(dates) if _DATE_DIR.match(d) and d not in used]
         return sorted(entries)
+
+    def exists(self, rel: str) -> bool:
+        return self._sh(f"[ -e {shlex.quote(self.abs(rel))} ] && echo ja; true", 60).strip() == "ja"
+
+    def trash_has(self, stamp: str, rel: str) -> bool:
+        if not _STAMP.match(stamp):
+            return False
+        path = posixpath.join(self.trash_dir, stamp, rel)
+        return self._sh(f"[ -f {shlex.quote(path)} ] && echo ja; true", 60).strip() == "ja"
+
+    def restore_trash(self, stamp: str, rel: str) -> None:
+        """Fassung aus dem Papierkorb zurück an ihren Platz kopieren (die Kopie im Papierkorb bleibt)."""
+        q = shlex.quote
+        src = posixpath.join(self.trash_dir, stamp, rel)
+        dst = self.abs(rel)
+        tmp = posixpath.join(posixpath.dirname(dst), f".{posixpath.basename(dst)}.vanguard-part")
+        res = self.backend.exec(f"mkdir -p {q(posixpath.dirname(dst))} && cp -p -- {q(src)} {q(tmp)} && "
+                                f"mv -f -- {q(tmp)} {q(dst)}", timeout=600, quiet=True)
+        if getattr(res, "rc", 0) != 0:
+            raise RuntimeError(f"Wiederherstellen fehlgeschlagen: {(getattr(res, 'err', '') or res.out).strip()}")
 
     def remove_trash_entry(self, stamp: str) -> None:
         stamp = stamp.strip("/")

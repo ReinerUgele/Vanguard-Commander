@@ -34,6 +34,10 @@ TRIGGERS = [("interval", "Alle X Minuten"), ("change", "Bei Änderung (Server al
 TRASH = [(0, "aus – Überschriebenes und Gelöschtes ist sofort weg"), (1, "1 Tag"), (7, "7 Tage"), (30, "30 Tage")]
 CONFLICTS = [("copy", "Konfliktkopie behalten (nichts geht verloren)"),
              ("source", "Quelle gewinnt – Ziel wird zum genauen Abbild, keine Kopien")]
+CONFLICTS_BOTH = [("ask", "Fragen – mit Hinweis, welche Fassung neuer ist"),
+                  ("remote", "Server gewinnt"),
+                  ("local", "PC gewinnt"),
+                  ("copy", "Beide behalten (Konfliktkopie daneben)")]
 INITIALS = [("", "— bitte wählen —"),
             ("remote", "Server ist das Original → PC wird angeglichen (herunterladen)"),
             ("local", "PC ist das Original → Server wird angeglichen (hochladen)"),
@@ -230,12 +234,13 @@ class SyncPairDialog(QDialog):
                               "\nAus: „nur hin, nie löschen“ – gut für Sicherungen und Eingangsordner.")
         form.addRow("", self.f_del)
         self.f_conf = QComboBox()
-        for key, label in CONFLICTS:
-            self.f_conf.addItem(label, key)
-        self.f_conf.setCurrentIndex([k for k, _ in CONFLICTS].index(p.get("conflict", "copy")))
-        self.f_conf.setToolTip("Nur bei einer Richtung. „Quelle gewinnt“: Wird eine Datei am Ziel geändert, ersetzt "
-                               "der nächste Abgleich sie wieder durch die Fassung der Quelle.\nEigene, neue Dateien am "
-                               "Ziel bleiben unberührt.")
+        self._conf_want = p.get("conflict", "ask" if not self.pair else "copy")
+        self.f_conf.setToolTip("Dieselbe Datei auf beiden Seiten verschieden geändert:\n"
+                               "• Beidseitig: fragen (zeigt, welche Fassung neuer ist), Server oder PC gewinnt, oder "
+                               "beide behalten.\n  Die unterlegene Fassung kommt immer in den Sync-Papierkorb – "
+                               "unter „⚠️ Konflikte“ lässt sich jede Entscheidung rückgängig machen.\n"
+                               "• Eine Richtung: „Quelle gewinnt“ macht das Ziel zum genauen Abbild; eigene neue "
+                               "Dateien am Ziel bleiben unberührt.")
         form.addRow("Konflikte:", self.f_conf)
         self.f_resend = QCheckBox("Eingang: Was das Ziel abholt (verschiebt/löscht), nicht erneut schicken")
         self.f_resend.setChecked(not p.get("resend_missing", True))
@@ -404,10 +409,17 @@ class SyncPairDialog(QDialog):
     def _dir_changed(self):
         d = self.f_dir.currentData()
         one_way = d in ("up", "down")
-        self.f_conf.setEnabled(one_way)
+        want = self.f_conf.currentData() or self._conf_want
+        opts = CONFLICTS if one_way else CONFLICTS_BOTH
+        self.f_conf.blockSignals(True)
+        self.f_conf.clear()
+        for key, label in opts:
+            self.f_conf.addItem(label, key)
+        keys = [k for k, _ in opts]
+        self.f_conf.setCurrentIndex(keys.index(want) if want in keys else keys.index("copy"))
+        self.f_conf.blockSignals(False)
         self.f_resend.setEnabled(one_way)
         if not one_way:
-            self.f_conf.setCurrentIndex(0)
             self.f_resend.setChecked(False)
         self.f_tree_side.blockSignals(True)
         if one_way:
@@ -733,6 +745,105 @@ class SyncPairDialog(QDialog):
         self.accept()
 
 
+# ============================================================================ Konflikte entscheiden
+def _when(ts: float) -> str:
+    import time as _t
+    return _t.strftime("%d.%m.%Y %H:%M:%S", _t.localtime(ts)) if ts else "?"
+
+
+class ConflictDecisionDialog(QDialog):
+    """Dieselbe Datei auf beiden Seiten verschieden geändert: welche Fassung bleibt?
+    Die neuere ist markiert und vorausgewählt. Die andere kommt in den Sync-Papierkorb ihrer Seite und lässt sich
+    später unter „⚠️ Konflikte → Entschieden“ zurückholen – falls man doch das Falsche angeklickt hat."""
+
+    CHOICES = [("remote", "🐧 Server-Fassung behalten"), ("local", "💻 PC-Fassung behalten"),
+               ("copy", "Beide behalten (Kopie daneben)")]
+
+    def __init__(self, parent, pair: dict, items: list[dict]):
+        super().__init__(parent)
+        self.items = items
+        self.setWindowTitle(f"Konflikte entscheiden – {pair['name']}")
+        self.resize(1000, 420)
+        v = QVBoxLayout(self)
+        lbl = QLabel(f"{len(items)} Datei(en) wurden auf beiden Seiten verschieden geändert. Welche Fassung soll "
+                     "bleiben? Die neuere ist markiert (★) und vorausgewählt.")
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("font-weight: 600;")
+        v.addWidget(lbl)
+        self.table = QTreeWidget()
+        self.table.setRootIsDecorated(False)
+        self.table.setHeaderLabels(["Datei", "💻 PC", "🐧 Server", "Behalten", "Hinweis"])
+        hh = self.table.header()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for c in (1, 2, 3, 4):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.combos = []
+        for it in items:
+            newer = "remote" if it["r_mtime"] > it["l_mtime"] else "local" if it["l_mtime"] > it["r_mtime"] else ""
+            row = QTreeWidgetItem([it["rel"],
+                                   ("★ " if newer == "local" else "") + f"{fmt_bytes(it['l_size'])} · {_when(it['l_mtime'])}",
+                                   ("★ " if newer == "remote" else "") + f"{fmt_bytes(it['r_size'])} · {_when(it['r_mtime'])}",
+                                   "", ""])
+            for col, side in ((1, "local"), (2, "remote")):
+                if side == newer:
+                    row.setForeground(col, QColor(GREEN))
+            row.setToolTip(0, it.get("why", ""))
+            self.table.addTopLevelItem(row)
+            combo = QComboBox()
+            for key, label in self.CHOICES:
+                combo.addItem(label, key)
+            combo.setCurrentIndex([k for k, _ in self.CHOICES].index(newer or "copy"))
+            combo.currentIndexChanged.connect(lambda _i, r=row, c=combo, n=newer: self._hint(r, c, n))
+            self.table.setItemWidget(row, 3, combo)
+            self.combos.append(combo)
+            self._hint(row, combo, newer)
+        v.addWidget(self.table)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Alle:"))
+        for label, key in (("★ jeweils die neuere", "newer"), ("🐧 Server", "remote"), ("💻 PC", "local"),
+                           ("beide behalten", "copy")):
+            row.addWidget(button(label, lambda _c=False, k=key: self.set_all(k), bg="#2c313a"))
+        row.addStretch()
+        v.addLayout(row)
+        info = QLabel("Sicher: Die nicht gewählte Fassung wird nicht gelöscht, sondern kommt in den Sync-Papierkorb "
+                      "ihrer Seite – auch wenn der Papierkorb sonst aus ist. Unter „⚠️ Konflikte → Entschieden“ holst "
+                      "du sie mit „Rückgängig“ zurück. „Später“ lässt beide Fassungen unverändert stehen.")
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color: {GREEN};")
+        v.addWidget(info)
+        bb = QDialogButtonBox()
+        bb.addButton("Übernehmen und abgleichen", QDialogButtonBox.ButtonRole.AcceptRole)
+        bb.addButton("Später", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def _newer(self, i: int) -> str:
+        it = self.items[i]
+        return "remote" if it["r_mtime"] > it["l_mtime"] else "local" if it["l_mtime"] > it["r_mtime"] else ""
+
+    def _hint(self, row, combo, newer):
+        key = combo.currentData()
+        text, color = "", GREY
+        if key in ("local", "remote") and newer and key != newer:
+            text, color = "⚠ ältere Fassung gewählt – die neuere kommt in den Papierkorb", YELLOW
+        elif key in ("local", "remote"):
+            text = "andere Fassung → Papierkorb"
+        else:
+            text = "zweite Fassung als „… (Konflikt …)“"
+        row.setText(4, text)
+        row.setForeground(4, QColor(color))
+
+    def set_all(self, key: str):
+        for i, combo in enumerate(self.combos):
+            k = (self._newer(i) or "copy") if key == "newer" else key
+            combo.setCurrentIndex([c for c, _ in self.CHOICES].index(k))
+
+    def decisions(self) -> dict:
+        return {it["rel"]: {"win": c.currentData(), "l": it["l_sha"], "r": it["r_sha"]}
+                for it, c in zip(self.items, self.combos)}
+
+
 # ============================================================================ Vorschau
 class PreviewDialog(QDialog):
     """Was der Abgleich übertragen würde – je Ordner der obersten Ebene, mit Warnungen."""
@@ -793,4 +904,4 @@ class PreviewDialog(QDialog):
         v.addWidget(bb)
 
 
-__all__ = ["SyncPairDialog", "PreviewDialog", "RemoteFolderDialog", "rules_of", "DIRECTIONS", "TRIGGERS"]
+__all__ = ["SyncPairDialog", "PreviewDialog", "ConflictDecisionDialog", "RemoteFolderDialog", "rules_of", "DIRECTIONS", "TRIGGERS"]

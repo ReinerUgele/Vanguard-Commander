@@ -153,7 +153,10 @@ def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
         "interval_min": max(1, _as_int(raw.get("interval_min"), SYNC_DEFAULT_MIN)),
         "paused": bool(raw.get("paused", False)),
         "initial": raw.get("initial") if raw.get("initial") in ("merge", "remote", "local") else "merge",
-        "conflict": raw.get("conflict") if raw.get("conflict") in ("copy", "source") else "copy",
+        # beidseitig: copy | remote | local | ask – eine Richtung: copy | source
+        "conflict": (raw.get("conflict") if raw.get("conflict") in
+                     (("copy", "source") if raw.get("direction") in ("up", "down") else ("copy", "remote", "local", "ask"))
+                     else "copy"),
         "trash_days": max(0, min(365, _as_int(raw.get("trash_days"), 30))),
         "resend_missing": bool(raw.get("resend_missing", True)),
         # Ausnahme-Gruppen (None = Voreinstellung der Gruppen), .gitignore der Quelle übernehmen

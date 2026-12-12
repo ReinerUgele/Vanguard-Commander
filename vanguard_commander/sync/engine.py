@@ -15,6 +15,9 @@ Sicherheitsregeln:
 * Vorschau: vor dem ersten Abgleich und nach jeder Änderung der Ausnahmen zeigt der Plan, was übertragen würde
   (je Ordner, mit Warnungen bei Datenbanken, Geheimnissen, Live-Dateien und großen Mengen) – erst nach Bestätigung.
 * Wiederholt-Wächter: Wird dieselbe Datei in einer Stunde zu oft übertragen, hält der Abgleich an und fragt.
+* Konflikte beidseitig: beide behalten (Kopie), Server gewinnt, PC gewinnt – oder fragen (mit Hinweis, welche
+  Fassung neuer ist). Die unterlegene Fassung kommt immer in den Sync-Papierkorb ihrer Seite; jede Entscheidung
+  lässt sich rückgängig machen (:meth:`SyncEngine.undo_decision`).
 """
 
 from __future__ import annotations
@@ -59,7 +62,7 @@ class PairConfig:
     repeat_max: int = 10               # Wiederholt-Wächter: dieselbe Datei öfter in einer Stunde → anhalten (0 = aus)
     # Nur bei einer Richtung: "copy" = Ziel-Fassung bleibt als Konfliktkopie, "source" = Quelle gewinnt
     # (das Ziel wird zum genauen Abbild der Quelle; eigene Änderungen am Ziel werden ersetzt)
-    conflict: str = "copy"
+    conflict: str = "copy"             # beidseitig: copy | remote | local | ask; eine Richtung: copy | source
     # Nur bei einer Richtung: Fehlt eine schon übertragene Datei am Ziel, wird sie erneut geschickt (Sicherung).
     # False = „Eingang“: das Ziel holt Dateien ab; nur neue oder geänderte Dateien werden geschickt.
     resend_missing: bool = True
@@ -113,6 +116,7 @@ class Action:
     sha2: str = ""     # bei Konflikten: Inhalt der anderen Seite
     overwrite: bool = False
     note: str = ""
+    keep: str = ""     # Konflikt entschieden: unterlegene Fassung (Seite 'l'/'r') kommt immer in den Papierkorb
 
 
 @dataclass
@@ -134,6 +138,7 @@ class SyncPlan:
     warnings: list = field(default_factory=list)
     repeat: list = field(default_factory=list)       # [(Datei, Anzahl in der letzten Stunde)]
     excl_trash: bool = False           # jetzt Ausgeschlossenes am Ziel in den Papierkorb
+    ask: list = field(default_factory=list)          # Konflikte, über die du entscheidest (Modus „fragen“)
 
     def count(self, *ops: str) -> int:
         return sum(1 for a in self.actions if a.op in ops)
@@ -143,7 +148,7 @@ class SyncPlan:
                 "papierkorb_lokal": self.count("del_l"), "papierkorb_server": self.count("del_r"),
                 "konflikte": self.count("conflict", "conflict_r", "conflict_l"),
                 "übersprungen": self.count("skip"), "dateien": self.total, "riskant": self.destructive,
-                "art": self.kind if self.brake else ""}
+                "art": self.kind if self.brake else "", "fragen": len(self.ask)}
 
 
 class SyncEngine:
@@ -182,6 +187,7 @@ class SyncEngine:
             L, R = rules.apply(L), rules.apply(R)
         busy = set(getattr(self.local, "busy", set())) | set(getattr(self.remote, "busy", set()))
         B = {rel: b for rel, b in self.db.base().items()}
+        self.decisions = self.db.get_json("decisions", {})
 
         # Ausnahmen geändert und „am Ziel in den Papierkorb“ gewählt: nur Dateien, die der Sync selbst dorthin
         # gebracht hat und die dort seitdem unverändert sind. An der Quelle wird nie etwas gelöscht.
@@ -247,7 +253,8 @@ class SyncEngine:
         # Datei konnte nicht gelesen werden (gesperrt, keine Rechte, gerade gelöscht) → ohne Prüfsumme nichts tun
         for i, a in enumerate(acts):
             need = {"up": (a.sha,), "down": (a.sha,), "record": (a.sha,), "touch": (a.sha,),
-                    "conflict": (a.sha, a.sha2), "conflict_r": (a.sha, a.sha2), "conflict_l": (a.sha, a.sha2)}
+                    "conflict": (a.sha, a.sha2), "conflict_r": (a.sha, a.sha2), "conflict_l": (a.sha, a.sha2),
+                    "ask": (a.sha, a.sha2)}
             if a.op in need and not all(need[a.op]):
                 acts[i] = Action("skip", a.rel, note="Datei konnte nicht gelesen werden (gesperrt, keine Rechte oder "
                                                      "gerade gelöscht) – nächster Versuch beim nächsten Abgleich")
@@ -272,11 +279,15 @@ class SyncEngine:
             if a.rel in busy and a.op not in ("record", "touch", "drop", "skip"):
                 acts[i] = Action("skip", a.rel, note="Datenbank ist gerade geöffnet (-wal/-shm/-journal) – "
                                                      "wird abgeglichen, sobald sie geschlossen ist")
-        destructive = sum(1 for a in acts if a.op in ("del_l", "del_r") or (a.op in ("up", "down") and a.overwrite))
+        destructive = sum(1 for a in acts if a.op in ("del_l", "del_r") or
+                          (a.op in ("up", "down") and a.overwrite and not a.keep))   # Konflikt-Verlierer: Papierkorb
         total = max(len(B), len(L), len(R))
         sig = f"{rules.signature()}|{self.cfg.direction}"
         plan = SyncPlan(acts, L, R, lsha, rsha, total, destructive, False, "", initial, rules=rules, sig=sig,
                         excl_trash=bool(excl_del))
+        plan.ask = [{"rel": a.rel, "why": a.note, "l_sha": a.sha2, "r_sha": a.sha,
+                     "l_size": L[a.rel][0], "l_mtime": L[a.rel][1], "r_size": R[a.rel][0], "r_mtime": R[a.rel][1]}
+                    for a in acts if a.op == "ask" and a.rel in L and a.rel in R]
         moving = [a for a in acts if a.op in TRANSFER_OPS]
         need_preview = self.cfg.preview and self.db.get("confirmed_sig") != sig and \
             bool(moving or plan.count("del_l", "del_r"))
@@ -409,7 +420,7 @@ class SyncEngine:
                 return [Action("down", r, rsha.get(r, ""))]
             if lsha.get(r) and lsha.get(r) == rsha.get(r):
                 return [Action("record", r, lsha.get(r, ""))]
-            return [Action("conflict", r, rsha.get(r, ""), lsha.get(r, ""), note="auf beiden Seiten neu, verschieden")]
+            return self._conflict(r, "auf beiden Seiten neu, verschieden", L, R, lsha, rsha)
         if l == SAME and rr == SAME:
             if (r in L and (L[r][0], L[r][1]) != (b.l_size, b.l_mtime)) or \
                     (r in R and (R[r][0], R[r][1]) != (b.r_size, b.r_mtime)):
@@ -422,7 +433,7 @@ class SyncEngine:
         if l == CHANGED and rr == CHANGED:
             if lsha.get(r) == rsha.get(r):
                 return [Action("record", r, lsha.get(r, ""))]
-            return [Action("conflict", r, rsha.get(r, ""), lsha.get(r, ""), note="auf beiden Seiten geändert")]
+            return self._conflict(r, "auf beiden Seiten geändert", L, R, lsha, rsha)
         if l == ABSENT and rr == SAME:
             if self.cfg.propagate_deletes:
                 return [Action("del_r", r)]
@@ -436,6 +447,25 @@ class SyncEngine:
         if l == CHANGED and rr == ABSENT:
             return [Action("up", r, lsha.get(r, ""), note="auf dem Server gelöscht, lokal geändert – bleibt erhalten")]
         return [Action("skip", r, note=f"unklarer Zustand {l}/{rr}")]
+
+    def _conflict(self, r, why, L, R, lsha, rsha) -> list[Action]:
+        """Beidseitig, beide Fassungen verschieden. Je nach Einstellung (oder deiner Entscheidung)."""
+        ls, rs = lsha.get(r, ""), rsha.get(r, "")
+        mode = self.cfg.conflict if self.cfg.conflict in ("remote", "local", "ask") else "copy"
+        how = "Einstellung"
+        if mode == "ask":
+            dec = self.decisions.get(r)
+            if dec and dec.get("l") == ls and dec.get("r") == rs:
+                mode, how = dec.get("win", "copy"), "deine Entscheidung"
+            else:
+                return [Action("ask", r, rs, ls, note=why)]
+        if mode == "remote":
+            return [Action("down", r, rs, overwrite=True, keep="l",
+                           note=f"Konflikt ({why}) – Server-Fassung gewinnt ({how}), PC-Fassung im Sync-Papierkorb")]
+        if mode == "local":
+            return [Action("up", r, ls, overwrite=True, keep="r",
+                           note=f"Konflikt ({why}) – PC-Fassung gewinnt ({how}), Server-Fassung im Sync-Papierkorb")]
+        return [Action("conflict", r, rs, ls, note=why)]
 
     def _one_way(self, r, src, dst, b, ssha, dsha, S) -> list[Action]:
         """Richtung „nur hin“: die Quelle bestimmt, Änderungen am Ziel werden nie still überschrieben."""
@@ -486,7 +516,8 @@ class SyncEngine:
         when = time.time()
         # Papierkorb aus → Überschriebenes ist sofort weg. Ausnahmen: das erste Angleichen und das Entfernen
         # jetzt ausgeschlossener Dateien am Ziel nutzen ihn immer.
-        use_trash = self.cfg.trash_days > 0 or bool(plan.initial) or plan.excl_trash
+        use_trash = self.cfg.trash_days > 0 or bool(plan.initial) or plan.excl_trash or \
+            any(a.keep for a in plan.actions)            # Konflikt-Verlierer: immer aufheben (rückgängig machbar)
         stamp = time.strftime("%Y-%m-%d/%H-%M-%S", time.localtime(when)) if use_trash else ""
         # Sehr große Dateien nicht in den Papierkorb (nur protokollieren)
         no_trash: set[str] = set()
@@ -494,7 +525,8 @@ class SyncEngine:
             lim = self.cfg.trash_skip_mb * MB
             for a in plan.actions:
                 tgt = plan.remote if a.op in ("up", "del_r") else plan.local if a.op in ("down", "del_l") else None
-                if tgt is not None and (a.overwrite or a.op.startswith("del")) and (tgt.get(a.rel) or (0, 0))[0] > lim:
+                if tgt is not None and not a.keep and (a.overwrite or a.op.startswith("del")) and \
+                        (tgt.get(a.rel) or (0, 0))[0] > lim:
                     no_trash.add(a.rel)
         big = f" – über {self.cfg.trash_skip_mb} MB, nicht in den Papierkorb (endgültig)"
         errors: dict[str, str] = {}
@@ -599,6 +631,19 @@ class SyncEngine:
                     done[rel] = Action("down", rel, sha)
                     log(a, "heruntergeladen, Prüfsumme bestätigt" + (big if rel in no_trash else ""), rel=rel, sha=sha)
 
+        # Entschiedene Konflikte merken: Wo liegt die unterlegene Fassung? (für „Rückgängig“)
+        hist = self.db.get_json("conflict_history", [])
+        decided = self.db.get_json("decisions", {})
+        for a in acts:
+            if a.keep and a.rel in done:
+                hist.append({"rel": a.rel, "loser": a.keep, "stamp": stamp, "ts": when,
+                             "win": "remote" if a.keep == "l" else "local", "note": a.note})
+                decided.pop(a.rel, None)
+        if hist:
+            self.db.put_json("conflict_history", hist[-200:])
+        self.db.put_json("decisions", decided)
+        self.db.put_json("ask_pending", plan.ask)
+
         # 5) Stand festhalten – nur für Dateien, die jetzt wirklich auf beiden Seiten gleich sind
         rules = plan.rules or self.cfg.rules()
         L2 = self.local.list(rules)
@@ -646,13 +691,40 @@ class SyncEngine:
         if plan.excl_trash or self.db.get("trash_excluded"):
             self.db.put("trash_excluded", "")
         self.db.commit()
-        status = "abgebrochen" if task.cancelled() else ("Fehler" if errors else "synchron")
+        status = "abgebrochen" if task.cancelled() else ("Fehler" if errors else
+                                                           "Entscheidung nötig" if plan.ask else "synchron")
         summary = {**plan.summary(), "fehler": len(errors), "papierkorb_aufgeräumt": purged,
                    "papierkorb_bytes": trash_bytes, "dateien": len(self.db.base())}
-        if status == "synchron" and self.cfg.initial in ("local", "remote"):
+        if status in ("synchron", "Entscheidung nötig") and self.cfg.initial in ("local", "remote"):
             self.db.put("initial_done", "1")      # ab jetzt normaler Abgleich in der gewählten Richtung
         self.db.finish_run(run_id, status, summary)
         return {"status": status, "errors": errors, "plan": plan, "run_id": run_id, **summary}
+
+    # ------------------------------------------------------------------------------- Rückgängig
+    def undo_decision(self, entry: dict) -> str:
+        """Eine Konflikt-Entscheidung zurücknehmen: Die damals unterlegene Fassung kommt aus dem Sync-Papierkorb
+        zurück an ihren Platz; die jetzige Fassung dort wandert vorher selbst in den Papierkorb. Der nächste
+        Abgleich überträgt die zurückgeholte Fassung auf die andere Seite."""
+        side = self.local if entry["loser"] == "l" else self.remote
+        rel, stamp = entry["rel"], entry["stamp"]
+        if not stamp or not side.trash_has(stamp, rel):
+            raise RuntimeError(f"Die frühere Fassung von „{rel}“ ist nicht mehr im Sync-Papierkorb "
+                               "(Frist oder Größengrenze abgelaufen).")
+        now = time.strftime("%Y-%m-%d/%H-%M-%S")
+        if now == stamp:                                  # gleiche Sekunde: eigener Eintrag, nichts überschreiben
+            now += "-2"
+        if side.exists(rel):
+            err = side.trash([rel], now).get(rel)
+            if err:
+                raise RuntimeError(err)
+        side.restore_trash(stamp, rel)
+        hist = [h for h in self.db.get_json("conflict_history", []) if h != entry]
+        self.db.put_json("conflict_history", hist)
+        run_id = self.db.start_run()
+        self.db.log(run_id, "rückgängig", rel, f"Entscheidung zurückgenommen – Fassung vom {stamp} wiederhergestellt "
+                                               f"({side.label}); die bisherige liegt im Papierkorb unter {now}")
+        self.db.finish_run(run_id, "rückgängig", {})
+        return now
 
 
 def _gb(n: int) -> str:

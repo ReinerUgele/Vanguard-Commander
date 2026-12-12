@@ -14,6 +14,7 @@ Wichtig gegenüber v5:
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import sys
 from datetime import datetime
@@ -25,7 +26,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QDrag, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication,
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -149,12 +150,174 @@ def local_search_job(root: str, query: str, task) -> dict:
     return fsearch.local_search(root, query, task.cancelled, lambda n, d: task.progress.emit((n, d)))
 
 
-SEARCH_TIP = ("Tippen filtert die angezeigte Liste.\n"
-              "Enter oder „Suchen“ durchsucht zusätzlich alle Unterordner.\n\n"
+SEARCH_TIP = ("Tippen filtert die angezeigte Liste – der Ordner bleibt, wo er ist.\n"
+              "Enter oder „Suchen“ durchsucht alle Unterordner; die Treffer erscheinen in einem eigenen Fenster,\n"
+              "dort führt „Im Ordner anzeigen“ (Doppelklick) zur Datei.\n\n"
               "• bild → alles, was „bild“ im Namen hat\n"
               "• *.py → genau dieses Muster (* und ? sind Platzhalter)\n"
               "• docs/*.md → Pfadteile ab dem Startordner\n\n"
-              "Groß-/Kleinschreibung egal. Esc beendet die Suche.")
+              "Groß-/Kleinschreibung egal. Esc leert das Feld.")
+
+
+class SearchResultsDialog(QDialog):
+    """Treffer einer Suche in einem eigenen Fenster. Die Dateiliste dahinter bleibt unverändert; erst
+    „Im Ordner anzeigen“ wechselt dorthin und markiert die Datei. Das Fenster bleibt offen."""
+
+    def __init__(self, tab, remote: bool):
+        super().__init__(tab)
+        self.tab, self.remote = tab, remote
+        self.task = None
+        self.setWindowTitle("🔎 Suchergebnisse – " + ("Server" if remote else "PC"))
+        self.setModal(False)
+        self.resize(860, 500)
+        v = QVBoxLayout(self)
+        self.head = QLabel("")
+        self.head.setWordWrap(True)
+        self.head.setStyleSheet("font-weight: 600;")
+        v.addWidget(self.head)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Name", "Ordner", "Größe", "Geändert"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for c in (2, 3):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        hh.resizeSection(0, 260)
+        self.table.setSortingEnabled(True)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self.reveal())
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.table.itemSelectionChanged.connect(self._sel_changed)
+        v.addWidget(self.table)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        v.addWidget(self.status)
+        row = QHBoxLayout()
+        self.b_reveal = button("📂 Im Ordner anzeigen", self.reveal, bg=BLUE,
+                               tip="Zum Ordner der Datei wechseln und sie markieren (Doppelklick)")
+        self.b_open = button("📝 Öffnen", self.open_hit, bg="#2c313a", tip="Datei im Editor öffnen")
+        self.b_copy = button("📋 Pfad kopieren", self.copy_path, bg="#2c313a")
+        self.b_stop = button("⏹ Stopp", self.stop, bg=RED, tip="Suche abbrechen – bisherige Treffer bleiben")
+        row.addWidget(self.b_reveal)
+        row.addWidget(self.b_open)
+        row.addWidget(self.b_copy)
+        row.addStretch()
+        row.addWidget(self.b_stop)
+        row.addWidget(button("Schließen", self.close, bg="#2c313a"))
+        v.addLayout(row)
+        self._sel_changed()
+
+    # --- Ablauf ------------------------------------------------------------------------------
+    def begin(self, query: str, root: str, task):
+        self.task = task
+        self.query, self.root = query, root
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        self.head.setText(f"„{query}“ in {self.tab.main.masker.text(root) if self.remote else root}")
+        self.status.setStyleSheet("")
+        self.status.setText("🔎 Suche läuft …")
+        self.b_stop.setEnabled(True)
+        self._sel_changed()
+
+    def progress(self, n: int, cur: str):
+        where = f" · {self.tab.main.masker.text(cur) if self.remote else cur}" if cur else ""
+        self.status.setText(f"🔎 Suche läuft … {n} Treffer{where}")
+
+    def finish(self, res: dict):
+        self.b_stop.setEnabled(False)
+        masked = self.tab.main.masker.text if self.remote else (lambda x: x)
+        t = self.table
+        t.setSortingEnabled(False)
+        t.setRowCount(0)
+        join = posixpath if self.remote else os.path
+        for h in res["hits"]:
+            r = t.rowCount()
+            t.insertRow(r)
+            icon = "🔗" if h.get("link") else ("📁" if h["dir"] else "📄")
+            name = h.get("name") or join.basename(h["full"].rstrip("/\\"))
+            it = SortItem(masked(f"{icon} {name}"), (0 if h["dir"] else 1, name.lower()), False)
+            it.setData(ROLE, h)
+            if h["dir"]:
+                it.setForeground(QColor(GREEN if self.remote else BLUE))
+            t.setItem(r, 0, it)
+            t.setItem(r, 1, SortItem(masked(join.dirname(h["full"].rstrip("/\\"))), None, False))
+            t.setItem(r, 2, SortItem("" if h["size"] < 0 else fmt_bytes(h["size"]), h["size"], False))
+            t.setItem(r, 3, SortItem(_ts(h["mtime"]), h["mtime"], False))
+        t.setSortingEnabled(True)
+        n = len(res["hits"])
+        extra = ""
+        if res.get("truncated"):
+            extra += f" · nur die ersten {fsearch.DEFAULT_LIMIT} – Begriff genauer fassen"
+        if res.get("cancelled"):
+            extra += " · abgebrochen"
+        if self.remote and getattr(self.tab.main.backend, "kind", "") == "ssh":
+            extra += " · ohne root: geschützte Ordner übersprungen"
+        self.status.setStyleSheet(f"color: {GREEN if n else YELLOW};")
+        self.status.setText((f"✔ {n} Treffer" if n else "Nichts gefunden – die Dateiliste bleibt, wo sie war.") + extra)
+        if n:
+            t.selectRow(0)
+        self._sel_changed()
+
+    def failed(self, exc):
+        self.b_stop.setEnabled(False)
+        self.status.setStyleSheet(f"color: {RED};")
+        self.status.setText(self.tab.main.masker.text(f"⚠️ Suche fehlgeschlagen: {exc}"))
+
+    def running(self) -> bool:
+        return self.task is not None and self.task.isRunning()
+
+    def stop(self):
+        if self.running():
+            self.task.cancel()
+            self.status.setText("Breche ab …")
+
+    def closeEvent(self, ev):
+        self.stop()
+        super().closeEvent(ev)
+
+    # --- Treffer ------------------------------------------------------------------------------
+    def hit(self) -> dict | None:
+        rows = {i.row() for i in self.table.selectedIndexes()}
+        if not rows:
+            return None
+        it = self.table.item(min(rows), 0)
+        return it.data(ROLE) if it is not None else None
+
+    def _sel_changed(self):
+        h = self.hit()
+        self.b_reveal.setEnabled(h is not None)
+        self.b_copy.setEnabled(h is not None)
+        self.b_open.setEnabled(h is not None and not h["dir"])
+
+    def reveal(self):
+        h = self.hit()
+        if h is not None:
+            self.tab.reveal(self.remote, h)
+
+    def open_hit(self):
+        h = self.hit()
+        if h is not None and not h["dir"]:
+            self.tab.edit_file(self.remote, h)
+
+    def copy_path(self):
+        h = self.hit()
+        if h is not None:
+            QGuiApplication.clipboard().setText(h["full"])
+
+    def _menu(self, pos):
+        h = self.hit()
+        if h is None:
+            return
+        m = QMenu(self)
+        m.addAction("📂 Im Ordner anzeigen", self.reveal)
+        if not h["dir"]:
+            m.addAction("📝 Öffnen", self.open_hit)
+        m.addAction("📋 Pfad kopieren", self.copy_path)
+        m.exec(self.table.viewport().mapToGlobal(pos))
 
 
 # ============================================================================ Oberfläche
@@ -165,8 +328,8 @@ class FileManagerTab(QWidget):
         self.local_path = Path.home()
         self.remote_path = "/"
         self._remote_entries: dict[str, dict] = {}
-        self._search: dict[bool, dict | None] = {False: None, True: None}     # aktive Suche je Seite
-        self._search_task: dict[bool, object] = {False: None, True: None}
+        # Suche: Treffer in einem eigenen Fenster je Seite – die Dateiliste bleibt, wo sie ist
+        self._search_dlg: dict[bool, SearchResultsDialog | None] = {False: None, True: None}
         self._pending_select: dict[bool, str] = {False: "", True: ""}         # nach dem Laden markieren
         self._clip: dict | None = None        # Server-Zwischenablage (Strg+X / Strg+C → Strg+V)
         # automatisch aktualisieren: lokal meldet das System Änderungen, auf dem Server wird nachgesehen
@@ -359,7 +522,7 @@ class FileManagerTab(QWidget):
             self._local_timer.start(3000 if getattr(self.main, "transfers_running", 0) else 600)
 
     def _auto_local(self):
-        if not self.auto_refresh_enabled() or self._search[False] is not None:
+        if not self.auto_refresh_enabled():
             return
         if self._hidden() or self._busy_ui():
             self._local_dirty = True
@@ -370,7 +533,7 @@ class FileManagerTab(QWidget):
 
     def _auto_remote(self):
         b = self.main.backend
-        if b is None or not self.auto_refresh_enabled() or self._remote_polling or self._search[True] is not None:
+        if b is None or not self.auto_refresh_enabled() or self._remote_polling:
             return
         if self._hidden() or self._busy_ui():
             return
@@ -383,7 +546,7 @@ class FileManagerTab(QWidget):
 
         def ok(entries):
             self._remote_polling = False
-            if path != self.remote_path or self._search[True] is not None or self._busy_ui():
+            if path != self.remote_path or self._busy_ui():
                 return
             if self._signature(entries) != self._remote_sig:
                 self._fill_remote(path, entries)
@@ -431,7 +594,8 @@ class FileManagerTab(QWidget):
     def _search_row(self, remote: bool) -> QHBoxLayout:
         row = QHBoxLayout()
         f = QLineEdit()
-        f.setPlaceholderText("🔍 Filtern …   Enter: auch in allen Unterordnern suchen")
+        f.setPlaceholderText("🔍 Filtern …   Enter: in allen Unterordnern suchen (eigenes Fenster)")
+        f.setClearButtonEnabled(True)
         f.setToolTip(SEARCH_TIP)
         f.textChanged.connect(lambda q, r=remote: self._filter_changed(r, q))
         f.returnPressed.connect(lambda r=remote: self.start_search(r))
@@ -477,8 +641,6 @@ class FileManagerTab(QWidget):
             K = Qt.Key
             if k == K.Key_Tab.value and not ctrl:
                 self.focus_table(not remote)              # Tab: andere Seite
-            elif k == K.Key_Escape.value and self._search[remote] is not None:
-                self.end_search(remote)
             elif k in (K.Key_Delete.value, K.Key_F8.value):
                 self.delete(remote)
             elif k in (K.Key_Return.value, K.Key_Enter.value) and tbl.currentRow() >= 0:
@@ -684,10 +846,8 @@ class FileManagerTab(QWidget):
         if ev.type() == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Escape.value, Qt.Key.Key_Down.value):
             remote = obj in (self.r_path, self.r_filter)
             if ev.key() == Qt.Key.Key_Escape.value:
-                if (obj is self.l_filter or obj is self.r_filter) and self._search[remote] is not None:
-                    self.end_search(remote)
-                elif obj is self.l_filter or obj is self.r_filter:
-                    obj.clear()
+                if obj is self.l_filter or obj is self.r_filter:
+                    obj.clear()                       # nur den Filter leeren – kein Ordnerwechsel
                 elif obj is self.l_path:
                     obj.setText(str(self.local_path))
                 else:
@@ -743,16 +903,10 @@ class FileManagerTab(QWidget):
             self._cd_local(p)
 
     def local_up(self):
-        if self._search[False] is not None:
-            self.end_search(False)                      # „zurück“ heißt in der Trefferliste: Suche beenden
-        elif self.local_path.parent != self.local_path:
+        if self.local_path.parent != self.local_path:
             self._cd_local(self.local_path.parent)
 
     def refresh_local(self):
-        if self._search[False] is not None:            # F5 in der Trefferliste: Suche wiederholen
-            st = self._search[False]
-            self.start_search(False, st["query"], st["root"])
-            return
         t = self.l_table
         same = getattr(self, "_shown_local", None) == self.local_path
         restore = self._keep_view(t) if same else None
@@ -800,6 +954,7 @@ class FileManagerTab(QWidget):
 
     def on_disconnected(self):
         self._leave_search(True)
+        self.end_search(True)                            # Server-Treffer passen zu keiner Verbindung mehr
         self.clear_clip()
         self.r_table.setRowCount(0)
         self.r_status.setText("")
@@ -816,18 +971,12 @@ class FileManagerTab(QWidget):
         self.refresh_remote()
 
     def remote_up(self):
-        if self._search[True] is not None:
-            self.end_search(True)
-        elif self.remote_path != "/":
+        if self.remote_path != "/":
             self.jump_remote(posixpath.dirname(self.remote_path) or "/")
 
     def refresh_remote(self):
         b = self.main.backend
         if b is None:
-            return
-        if self._search[True] is not None:             # F5 in der Trefferliste: Suche wiederholen
-            st = self._search[True]
-            self.start_search(True, st["query"], st["root"])
             return
         path = self.remote_path
         self.r_status.setText("Lade …")
@@ -839,8 +988,8 @@ class FileManagerTab(QWidget):
         self.main.log(f"{path}: {exc}", error=True)
 
     def _fill_remote(self, path: str, entries: list[dict]):
-        if path != self.remote_path or self._search[True] is not None:
-            return  # inzwischen woanders hin navigiert oder eine Suche gestartet
+        if path != self.remote_path:
+            return  # inzwischen woanders hin navigiert
         t = self.r_table
         same = getattr(self, "_shown_remote", None) == path
         restore = self._keep_view(t) if same else None
@@ -870,8 +1019,8 @@ class FileManagerTab(QWidget):
 
     # --- Suche über Unterordner ----------------------------------------------------------
     def _filter_changed(self, remote: bool, query: str):
-        if self._search[remote] is None:               # in der Trefferliste filtert Tippen nicht – Enter sucht neu
-            self._filter(self.r_table if remote else self.l_table, query)
+        """Tippen oder Leeren filtert nur die angezeigte Liste – kein Ordnerwechsel."""
+        self._filter(self.r_table if remote else self.l_table, query)
 
     def _search_widgets(self, remote: bool):
         if remote:
@@ -879,13 +1028,12 @@ class FileManagerTab(QWidget):
         return self.l_filter, self.l_scope, self.l_search_btn, self.l_status, self.l_table
 
     def _running(self, remote: bool) -> bool:
-        t = self._search_task[remote]
-        return t is not None and t.isRunning()
+        dlg = self._search_dlg[remote]
+        return dlg is not None and dlg.running()
 
     def _search_clicked(self, remote: bool):
         if self._running(remote):
-            self._search_task[remote].cancel()
-            self._search_widgets(remote)[3].setText("Breche ab …")
+            self._search_dlg[remote].stop()
         else:
             self.start_search(remote)
 
@@ -897,12 +1045,12 @@ class FileManagerTab(QWidget):
             set_icon_button(btn, "search", YELLOW, "Suchen", "In allen Unterordnern suchen (Enter im Filterfeld)")
 
     def start_search(self, remote: bool, query: str | None = None, root: str | None = None):
-        f, scope, _btn, status, _t = self._search_widgets(remote)
+        """Sucht in allen Unterordnern und zeigt die Treffer in einem eigenen Fenster. Die Dateiliste bleibt."""
+        f, scope, _btn, _status, _t = self._search_widgets(remote)
         query = (f.text() if query is None else query).strip()
         if not query:
-            if self._search[remote] is not None:
-                self.end_search(remote)
             return
+        b = None
         if remote:
             b = self._need_backend()
             if not b:
@@ -913,33 +1061,30 @@ class FileManagerTab(QWidget):
                 root = "/" if everywhere else self.remote_path
             else:
                 root = fsearch.drive_root(str(self.local_path)) if everywhere else str(self.local_path)
-        if self._running(remote):
-            self._search_task[remote].cancel()
+        dlg = self._search_dlg[remote]
+        if dlg is None:
+            dlg = self._search_dlg[remote] = SearchResultsDialog(self, remote)
+        dlg.stop()
         state = {"query": query, "root": root}
-        self._search[remote] = state
         self._set_search_btn(remote, True)
-        shown = self.main.masker.text(root)
-        status.setText(f"🔎 Suche „{query}“ in {shown} …")
+
+        def current() -> bool:
+            return dlg.__dict__.get("_state") is state
 
         def progress(info):
-            if self._search[remote] is not state:
-                return
-            n, cur = info
-            where = f" · {self.main.masker.text(cur)}" if cur else ""
-            status.setText(f"🔎 Suche „{query}“ … {n} Treffer{where}")
+            if current():
+                dlg.progress(*info)
 
         def ok(res):
-            if self._search[remote] is not state:
-                return
-            self._set_search_btn(remote, False)
-            self._show_results(remote, state, res)
+            if current():
+                self._set_search_btn(remote, False)
+                dlg.finish(res)
 
         def fail(exc):
-            if self._search[remote] is not state:
-                return
-            self.main.log(f"Suche „{query}“ in {root}: {exc}", error=True)
-            self.end_search(remote, keep_text=True)
-            self._search_widgets(remote)[3].setText(self.main.masker.text(f"⚠️ Suche fehlgeschlagen: {exc}"))
+            if current():
+                self._set_search_btn(remote, False)
+                self.main.log(f"Suche „{query}“ in {root}: {exc}", error=True)
+                dlg.failed(exc)
 
         if remote:
             task = self.main.tasks.run(remote_search_job, b, root, query, with_task=True,
@@ -947,65 +1092,33 @@ class FileManagerTab(QWidget):
         else:
             task = self.main.tasks.run(local_search_job, root, query, with_task=True,
                                        on_ok=ok, on_fail=fail, on_progress=progress)
-        self._search_task[remote] = task
-
-    def _show_results(self, remote: bool, state: dict, res: dict):
-        if remote:
-            self._shown_remote = None
-        else:
-            self._shown_local = None
-        _f, _scope, _btn, status, t = self._search_widgets(remote)
-        folder = self.remote_path if remote else str(self.local_path)
-        masked = self.main.masker.text if remote else (lambda x: x)
-        t.setSortingEnabled(False)
-        t.setRowCount(0)
-        self._row(t, f"↩ Suche beenden – zurück zu {masked(folder)}",
-                  {"full": folder, "dir": True, "parent": True, "search_exit": True}, -1, 0, YELLOW, remote=remote)
-        color = GREEN if remote else BLUE
-        for h in res["hits"]:
-            icon = "🔗" if h.get("link") else ("📁" if h["dir"] else "📄")
-            self._row(t, masked(f"{icon} {h['rel']}"), h, h["size"], h["mtime"], color if h["dir"] else None,
-                      remote=remote)
-        t.setSortingEnabled(True)
-        n = len(res["hits"])
-        extra = ""
-        if res.get("truncated"):
-            extra += f" · nur die ersten {fsearch.DEFAULT_LIMIT} – Begriff genauer fassen"
-        if res.get("cancelled"):
-            extra += " · abgebrochen"
-        if remote and getattr(self.main.backend, "kind", "") == "ssh":
-            extra += " · ohne root: geschützte Ordner übersprungen"
-        status.setText(f"🔎 {n} Treffer für „{state['query']}“ in {masked(state['root'])}{extra} · Esc beendet die Suche")
-        if n:
-            t.selectRow(1)
+        dlg._state = state
+        dlg.begin(query, root, task)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _leave_search(self, remote: bool):
-        """Suche verwerfen, ohne die Liste neu zu laden (die Navigation lädt ohnehin)."""
+        """Beim Ordnerwechsel: nur die Ansicht neu aufbauen lassen. Das Suchfenster bleibt offen."""
         if remote:
             self._shown_remote = None
         else:
             self._shown_local = None
-        if self._search[remote] is None and not self._running(remote):
-            return
-        if self._running(remote):
-            self._search_task[remote].cancel()
-        self._search[remote] = None
-        self._set_search_btn(remote, False)
-        f = self._search_widgets(remote)[0]
-        f.blockSignals(True)
-        f.clear()
-        f.blockSignals(False)
 
     def end_search(self, remote: bool, keep_text: bool = False):
-        text = self._search_widgets(remote)[0].text()
-        self._leave_search(remote)
-        if keep_text:
-            self._search_widgets(remote)[0].setText(text)
-        self.refresh_remote() if remote else self.refresh_local()
+        """Suche abbrechen und das Fenster schließen – die Dateiliste bleibt, wo sie ist."""
+        dlg = self._search_dlg[remote]
+        if dlg is not None:
+            dlg.close()
+        self._set_search_btn(remote, False)
 
     def reveal(self, remote: bool, d: dict):
         """Treffer im eigenen Ordner anzeigen und markieren."""
-        self._pending_select[remote] = d["name"]
+        f = self._search_widgets(remote)[0]
+        f.blockSignals(True)
+        f.clear()                                        # sonst blendet der Filter die Datei womöglich aus
+        f.blockSignals(False)
+        self._pending_select[remote] = d.get("name") or posixpath.basename(d["full"].rstrip("/"))
         if remote:
             self.jump_remote(posixpath.dirname(d["full"].rstrip("/")) or "/")
         else:
@@ -1065,9 +1178,7 @@ class FileManagerTab(QWidget):
         if it is None:
             return
         d = it.data(ROLE)
-        if d.get("search_exit"):
-            self.end_search(remote)
-        elif d["dir"]:
+        if d["dir"]:
             if remote:
                 self.jump_remote(d["full"])
             else:
@@ -1079,11 +1190,6 @@ class FileManagerTab(QWidget):
         t = self.r_table if remote else self.l_table
         sel = self._selected(remote)
         m = QMenu(self)
-        if self._search[remote] is not None:
-            if len(sel) == 1:
-                m.addAction("📂 Im Ordner anzeigen", lambda: self.reveal(remote, sel[0]))
-            m.addAction("↩ Suche beenden (Esc)", lambda: self.end_search(remote))
-            m.addSeparator()
         if sel:
             if remote:
                 m.addAction(f"⬅️ Herunterladen ({len(sel)})\t{MOD}+←", lambda: self.download())

@@ -76,6 +76,16 @@ class StateDB:
         except ValueError:
             return []
 
+    def get_json(self, key: str, default):
+        try:
+            val = json.loads(self.get(key, ""))
+            return val if isinstance(val, type(default)) else default
+        except ValueError:
+            return default
+
+    def put_json(self, key: str, value) -> None:
+        self.put(key, json.dumps(value, ensure_ascii=False))
+
     def put_list(self, key: str, values) -> None:
         self.put(key, json.dumps(sorted(set(values)), ensure_ascii=False))
 

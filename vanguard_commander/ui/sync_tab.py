@@ -23,7 +23,7 @@ from PyQt6.QtCore import QFileSystemWatcher, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import paths
@@ -31,7 +31,7 @@ from ..config import sync_overlap
 from ..sync import LocalSide, PairConfig, RemoteSide, StateDB, SyncEngine
 from ..sync.sides import SYNC_DIR
 from ..transfer import fmt_duration
-from .sync_dialog import DIRECTIONS, TRIGGERS, PreviewDialog, SyncPairDialog, rules_of
+from .sync_dialog import DIRECTIONS, TRIGGERS, ConflictDecisionDialog, PreviewDialog, SyncPairDialog, rules_of
 from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
 REMOTE_CHECK_S = 300           # „bei Änderung“: so oft wird der Server mitgeprüft (Takt nicht unter 5 Minuten)
@@ -118,6 +118,8 @@ class SyncTab(QWidget):
         self.main = main
         self.label = socket.gethostname() or "pc"
         self._running: dict | None = None        # {"pair": id, "task": Task}
+        self._asked: dict[str, tuple] = {}       # zuletzt gezeigte offene Konflikte je Paar (nicht alle 5 min neu)
+        self._asking = False
         self._queue: list[tuple[str, bool]] = []  # (pair_id, allow_destructive)
         self._status: dict[str, tuple[str, str]] = {}   # id → (Text, Farbe)
         self._last_run: dict[str, float] = {}      # id → Zeitpunkt (diese Sitzung)
@@ -185,7 +187,7 @@ class SyncTab(QWidget):
                               tip="Paar anhalten – bleibt auch nach einem Neustart angehalten")
         self.b_log = button("📜 Protokoll", self.show_log, tip="Was wurde wann wohin übertragen (mit Prüfsummen)")
         self.b_conf = button("⚠️ Konflikte", self.show_conflicts,
-                             tip="Konfliktkopien anzeigen: „… (Konflikt <Rechner> <Datum>)“")
+                             tip="Offene Entscheidungen, entschiedene Konflikte (rückgängig machen) und Konfliktkopien")
         self.b_trash = button("🗑️ Papierkorb", self.show_trash,
                               tip="Sync-Papierkorb öffnen – Überschriebenes und Gelöschtes (Frist und Größe je Paar)")
         self.b_stop = button("⏹ Abbrechen", self.cancel_running, bg="#5a1e1e", tip="Laufenden Abgleich abbrechen")
@@ -547,14 +549,17 @@ class SyncTab(QWidget):
         moved = res.get("hochladen", 0) + res.get("herunterladen", 0) + res.get("papierkorb_lokal", 0) + \
             res.get("papierkorb_server", 0)
         conf = res.get("konflikte", 0)
-        if st == "synchron":
+        asks = res.get("fragen", 0)
+        if st == "Entscheidung nötig":
+            self._status[pid] = (f"⚖ {asks} Konflikt(e) – deine Entscheidung", YELLOW)
+        elif st == "synchron":
             text = "✔ synchron" + (f" · {conf} Konflikt(e)" if conf else "")
             self._status[pid] = (text, YELLOW if conf else GREEN)
         elif st == "abgebrochen":
             self._status[pid] = ("abgebrochen – geht beim nächsten Mal weiter", YELLOW)
         else:
             self._status[pid] = (f"⚠ {len(res.get('errors', {}))} Fehler – siehe Protokoll", RED)
-        if moved or conf or st != "synchron":
+        if moved or conf or st not in ("synchron", "Entscheidung nötig"):
             detail = (f"↑{res.get('hochladen', 0)} ↓{res.get('herunterladen', 0)} "
                       f"🗑PC {res.get('papierkorb_lokal', 0)} 🗑Server {res.get('papierkorb_server', 0)}"
                       + (f" ⚠ {conf} Konflikt(e)" if conf else ""))
@@ -563,6 +568,33 @@ class SyncTab(QWidget):
                           ("".join(f"\n  {k}: {v}" for k, v in list(errs.items())[:10]) if errs else ""),
                           error=bool(errs))
         self._finish()
+        if asks and p:
+            items = (res.get("plan").ask if res.get("plan") else []) or []
+            key = tuple(sorted((i["rel"], i["l_sha"], i["r_sha"]) for i in items))
+            if not quiet or self._asked.get(pid) != key:      # gleiche Frage nicht alle 5 Minuten wieder
+                self._asked[pid] = key
+                self.ask_conflicts(p, items)
+
+    def ask_conflicts(self, p: dict, items: list[dict]) -> None:
+        """Entscheidungsdialog: welche Fassung bleibt? Danach sofort abgleichen."""
+        if not items or self._asking:
+            return
+        self._asking = True
+        try:
+            dlg = ConflictDecisionDialog(self, p, items)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            db = StateDB(state_path(p["id"]))
+            try:
+                dec = db.get_json("decisions", {})
+                dec.update(dlg.decisions())
+                db.put_json("decisions", dec)
+            finally:
+                db.close()
+            self.main.log(f"Sync „{p['name']}“: {len(items)} Konflikt(e) entschieden – wird abgeglichen")
+            self.enqueue(p["id"], quiet=True)
+        finally:
+            self._asking = False
 
     def _ask_repeat(self, p: dict, res: dict) -> None:
         """Wiederholt-Wächter: ausschließen und weiter – oder gewollt live – oder angehalten lassen."""
@@ -649,33 +681,83 @@ class SyncTab(QWidget):
         p = self.pair(pid) if pid else None
         if not p:
             return
-        found = []
+        db = StateDB(state_path(p["id"]))
+        try:
+            pending = db.get_json("ask_pending", [])
+            hist = list(reversed(db.get_json("conflict_history", [])))
+        finally:
+            db.close()
+        copies = []
         rules = rules_of(p)
         for cur, dirs, files in os.walk(p["local"]):
             rel = os.path.relpath(cur, p["local"]).replace(os.sep, "/")
             dirs[:] = [d for d in dirs if not rules.excluded(d if rel == "." else f"{rel}/{d}", is_dir=True)]
-            found += [os.path.join(cur, f) for f in files if "(Konflikt " in f]
-        if not found:
-            QMessageBox.information(self, "Konflikte", f"In „{p['name']}“ gibt es keine Konfliktkopien.")
-            return
+            copies += [os.path.join(cur, f) for f in files if "(Konflikt " in f]
+
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Konflikte – {p['name']}")
-        dlg.resize(760, 420)
+        dlg.resize(820, 460)
         v = QVBoxLayout(dlg)
-        lbl = QLabel("Hier wurde dieselbe Datei auf beiden Seiten geändert. Beide Fassungen sind erhalten: die eine "
-                     "unter dem normalen Namen, die andere als „… (Konflikt <Rechner> <Datum>)“. Vergleichen, das "
-                     "Gewünschte behalten, die Kopie löschen – das wird dann auf beide Seiten übertragen.")
-        lbl.setWordWrap(True)
-        v.addWidget(lbl)
-        lst = QListWidget()
-        for f in sorted(found):
+        from PyQt6.QtWidgets import QTabWidget
+        tabs = QTabWidget()
+        v.addWidget(tabs)
+
+        # --- offen
+        w1 = QWidget()
+        l1 = QVBoxLayout(w1)
+        info1 = QLabel(f"{len(pending)} Datei(en) warten auf deine Entscheidung (nur bei „Konflikte: fragen“). Bis "
+                       "dahin bleiben beide Fassungen unverändert." if pending else "Keine offenen Entscheidungen.")
+        info1.setWordWrap(True)
+        l1.addWidget(info1)
+        lst1 = QListWidget()
+        for it in pending:
+            lst1.addItem(it["rel"])
+        l1.addWidget(lst1)
+        b_dec = button("⚖ Entscheiden …", lambda: (dlg.accept(), self.ask_conflicts(p, pending)), bg=BLUE)
+        b_dec.setEnabled(bool(pending))
+        l1.addWidget(b_dec)
+        tabs.addTab(w1, f"Offen ({len(pending)})")
+
+        # --- entschieden (rückgängig)
+        w2 = QWidget()
+        l2 = QVBoxLayout(w2)
+        info2 = QLabel("Entschiedene Konflikte. Die unterlegene Fassung liegt im Sync-Papierkorb ihrer Seite. "
+                       "„Rückgängig“ holt sie zurück (die jetzige Fassung kommt dafür in den Papierkorb); der nächste "
+                       "Abgleich überträgt sie auf die andere Seite. Geht, solange der Papierkorb-Eintrag noch da ist.")
+        info2.setWordWrap(True)
+        l2.addWidget(info2)
+        lst2 = QListWidget()
+        for h in hist:
+            when = time.strftime("%d.%m. %H:%M", time.localtime(h.get("ts", 0)))
+            won = "Server" if h["win"] == "remote" else "PC"
+            lost = "PC" if h["loser"] == "l" else "Server"
+            item = QListWidgetItem(f"{when} · {h['rel']} – {won}-Fassung behalten, {lost}-Fassung im Papierkorb")
+            item.setData(Qt.ItemDataRole.UserRole, h)
+            item.setToolTip(h.get("note", ""))
+            lst2.addItem(item)
+        l2.addWidget(lst2)
+        b_undo = button("↶ Rückgängig", lambda: self._undo(p, lst2, dlg), bg="#2c313a",
+                        tip="Die damals unterlegene Fassung zurückholen")
+        b_undo.setEnabled(bool(hist))
+        l2.addWidget(b_undo)
+        tabs.addTab(w2, f"Entschieden ({len(hist)})")
+
+        # --- Konfliktkopien
+        w3 = QWidget()
+        l3 = QVBoxLayout(w3)
+        info3 = QLabel("Bei „beide behalten“ liegt die zweite Fassung als „… (Konflikt <Rechner> <Datum>)“ daneben. "
+                       "Vergleichen, das Gewünschte behalten, die Kopie löschen – das wird auf beide Seiten übertragen.")
+        info3.setWordWrap(True)
+        l3.addWidget(info3)
+        lst3 = QListWidget()
+        for f in sorted(copies):
             it = QListWidgetItem(os.path.relpath(f, p["local"]))
             it.setData(Qt.ItemDataRole.UserRole, f)
-            lst.addItem(it)
-        v.addWidget(lst)
+            lst3.addItem(it)
+        l3.addWidget(lst3)
 
         def reveal():
-            it = lst.currentItem()
+            it = lst3.currentItem()
             if it is None:
                 return
             fm = self.main.files
@@ -685,14 +767,53 @@ class SyncTab(QWidget):
             self.main.tabs.setCurrentWidget(fm)
             dlg.accept()
 
-        lst.itemDoubleClicked.connect(lambda _i: reveal())
+        lst3.itemDoubleClicked.connect(lambda _i: reveal())
+        b_show = button("Im Dateimanager zeigen", reveal, bg="#2c313a")
+        b_show.setEnabled(bool(copies))
+        l3.addWidget(b_show)
+        tabs.addTab(w3, f"Konfliktkopien ({len(copies)})")
+        tabs.setCurrentIndex(0 if pending else 1 if hist else 2)
+
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        show = QPushButton("Im Dateimanager zeigen")
-        bb.addButton(show, QDialogButtonBox.ButtonRole.ActionRole)
-        show.clicked.connect(reveal)
         bb.rejected.connect(dlg.reject)
         v.addWidget(bb)
         dlg.exec()
+
+    def _undo(self, p: dict, lst: QListWidget, dlg: QDialog) -> None:
+        it = lst.currentItem()
+        if it is None:
+            QMessageBox.information(dlg, "Rückgängig", "Bitte erst einen Eintrag wählen.")
+            return
+        h = it.data(Qt.ItemDataRole.UserRole)
+        if self._running and self._running["pair"] == p["id"]:
+            QMessageBox.information(dlg, "Rückgängig", "Gerade läuft ein Abgleich dieses Paars – bitte kurz warten.")
+            return
+        if h["loser"] == "r" and not self._can_run(p):
+            QMessageBox.information(dlg, "Rückgängig", f"Dafür bitte mit „{p['profile']}“ verbinden.")
+            return
+        lost = "PC" if h["loser"] == "l" else "Server"
+        if QMessageBox.question(dlg, "Rückgängig", f"„{h['rel']}“: die {lost}-Fassung aus dem Papierkorb "
+                                "zurückholen? Die jetzige Fassung dort kommt dafür in den Papierkorb; der nächste "
+                                "Abgleich überträgt die zurückgeholte auf die andere Seite.") != QMessageBox.StandardButton.Yes:
+            return
+        backend = self.main.backend
+
+        def job():
+            db = StateDB(state_path(p["id"]))
+            try:
+                remote = RemoteSide(backend, p["remote"], p["profile"]) if h["loser"] == "r" else None
+                cfg = PairConfig(p["name"], p["local"], p["remote"])
+                return SyncEngine(cfg, LocalSide(p["local"], self.label), remote, db).undo_decision(h)
+            finally:
+                db.close()
+
+        def ok(_stamp):
+            lst.takeItem(lst.row(it))
+            self.main.log(f"Sync „{p['name']}“: Entscheidung für „{h['rel']}“ zurückgenommen – {lost}-Fassung "
+                          "wiederhergestellt")
+            self.enqueue(p["id"], quiet=True)
+
+        self.main.tasks.run(job, on_ok=ok, on_fail=lambda e: QMessageBox.warning(dlg, "Rückgängig", str(e)))
 
     def show_trash(self):
         pid = self._selected_id()

@@ -459,6 +459,68 @@ class Base:
         self.assertTrue((self.L / "logs" / "x.log").exists(), "an der Quelle wird nie etwas gelöscht")
         self.assertEqual(self.db.get("trash_excluded"), "")
 
+    # ---------------------------------------------------------------- Konflikte beidseitig (12.12.)
+    def _both_changed(self, name="k.md"):
+        self.touch(self.L / name, b"basis")
+        self.run_sync()
+        self.touch(self.L / name, b"pc-fassung", time.time() + 20)
+        self.touch(self.Rdir / name, b"server-fassung", time.time() + 40)
+
+    def test_conflict_server_wins_and_undo(self):
+        self._both_changed()
+        res = self.run_sync(conflict="remote", trash_days=0)
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual((self.L / "k.md").read_bytes(), b"server-fassung")
+        self.assertEqual(trash(self.L).get("k.md"), b"pc-fassung", "Verlierer immer im Papierkorb, auch wenn er aus ist")
+        self.assertFalse([k for k in tree(self.L) if "Konflikt" in k], "keine Konfliktkopie")
+        hist = self.db.get_json("conflict_history", [])
+        self.assertEqual([(h["rel"], h["loser"], h["win"]) for h in hist], [("k.md", "l", "remote")])
+        # Rückgängig: PC-Fassung zurück, der nächste Abgleich bringt sie auf den Server
+        self.engine().undo_decision(hist[0])
+        self.assertEqual((self.L / "k.md").read_bytes(), b"pc-fassung")
+        self.assertEqual(self.db.get_json("conflict_history", []), [])
+        res = self.run_sync(conflict="remote", trash_days=30)
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual((self.Rdir / "k.md").read_bytes(), b"pc-fassung")
+        self.assertIn(b"server-fassung", trash(self.Rdir).values(), "die Server-Fassung bleibt im Papierkorb")
+
+    def test_conflict_pc_wins(self):
+        self._both_changed()
+        res = self.run_sync(conflict="local")
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual((self.Rdir / "k.md").read_bytes(), b"pc-fassung")
+        self.assertEqual(trash(self.Rdir).get("k.md"), b"server-fassung")
+
+    def test_conflict_ask_then_decide(self):
+        self._both_changed()
+        res = self.run_sync(conflict="ask")
+        self.assertEqual(res["status"], "Entscheidung nötig")
+        self.assertEqual((self.L / "k.md").read_bytes(), b"pc-fassung", "ohne Entscheidung bleibt alles, wie es ist")
+        self.assertEqual((self.Rdir / "k.md").read_bytes(), b"server-fassung")
+        ask = self.db.get_json("ask_pending", [])
+        self.assertEqual(len(ask), 1)
+        a = ask[0]
+        self.assertEqual((a["rel"], a["l_size"], a["r_size"]), ("k.md", 10, 14))
+        self.assertGreater(a["r_mtime"], a["l_mtime"], "Server-Fassung ist neuer")
+        # veraltete Entscheidung (Datei inzwischen geändert) → wird nicht angewendet, sondern neu gefragt
+        self.db.put_json("decisions", {"k.md": {"win": "local", "l": "falsch", "r": a["r_sha"]}})
+        self.assertEqual(self.run_sync(conflict="ask")["status"], "Entscheidung nötig")
+        self.db.put_json("decisions", {"k.md": {"win": "local", "l": a["l_sha"], "r": a["r_sha"]}})
+        res = self.run_sync(conflict="ask")
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual((self.Rdir / "k.md").read_bytes(), b"pc-fassung")
+        self.assertEqual(trash(self.Rdir).get("k.md"), b"server-fassung")
+        self.assertEqual(self.db.get_json("decisions", {}), {})
+        self.assertEqual(self.db.get_json("ask_pending", []), [])
+
+    def test_conflict_ask_keep_both(self):
+        self._both_changed()
+        a = (self.run_sync(conflict="ask"), self.db.get_json("ask_pending", [])[0])[1]
+        self.db.put_json("decisions", {"k.md": {"win": "copy", "l": a["l_sha"], "r": a["r_sha"]}})
+        res = self.run_sync(conflict="ask")
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual(len([k for k in tree(self.Rdir) if "Konflikt" in k]), 1)
+
     def test_profile_reports_mirror(self):
         """Profil „Luna-Berichte“: nur Server → PC, Server gewinnt, keine Konfliktkopien, kein Papierkorb,
         auf dem Server wird nichts angelegt oder gelöscht."""
