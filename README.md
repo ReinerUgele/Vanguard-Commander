@@ -11,8 +11,8 @@
 
 # Vanguard Commander
 
-**A desktop app to manage your Linux servers:** dual-pane file manager, Docker & Docker Compose, live logs,
-firewall and real SSH terminals – in one window, for Windows, macOS and Linux.
+**A desktop app to manage your Linux servers and NAS devices:** dual-pane file manager, folder sync, Docker &
+Docker Compose, live logs, firewall and real SSH terminals – in one window, for Windows, macOS and Linux.
 
 No web panel to expose, no agent to install by hand: Vanguard Commander connects via SSH and, if Docker is
 available, deploys a small signed helper daemon on the server automatically. Without Docker it works over plain SSH.
@@ -33,6 +33,7 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   (Windows OpenSSH agent, Pageant, macOS/Linux ssh-agent); host key pinning
 * **Dual-pane file manager** – drives & places, drag & drop (also from Explorer/Finder), rename, built-in editor
   that keeps owner, permissions, symlinks and line endings; protection against deleting system directories
+* **Automatic refresh** – new, changed and deleted files appear by themselves (local at once, server within 5 s)
 * **Transfers** that resume after an interruption, "only new and changed files", time estimate, small files in
   parallel, file dates kept
 * **Folder sync** PC ⇄ server: both ways or one way, SHA-256 per file, conflict copies, sync recycle bin with size
@@ -42,6 +43,8 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   Ctrl+X / Ctrl+C / Ctrl+V – the server does the work, nothing goes over the network
 * **Search in all subfolders** – local and on the server (from the current folder or everywhere), wildcards like
   `*.py`, works on NAS devices with BusyBox too
+* **NAS devices** (WD My Cloud, Synology, any SSH-capable box with BusyBox) – ready-made profile templates, no
+  Docker needed; copying and moving on the NAS is done by the NAS itself
 * **Docker** – containers with start/stop/restart, logs, **live logs**, image pull
 * **Docker Compose** – projects are discovered automatically (running projects, container labels, file search in
   configurable folders); *Pull & Up*, Up, Restart, Down with live output
@@ -101,7 +104,7 @@ python -m unittest discover -s tests    # tests
 ```
 
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.3.0-beta1`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.4.0-beta1`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

@@ -4,7 +4,8 @@
 
 # Vanguard Commander 6.4.0 Beta 1
 
-Fernverwaltung für Linux-Server: Dateien, Docker und Compose, Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
+Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Docker und Compose, Firewall, Live-Logs,
+Server-Status, mehrere SSH-Terminals.
 Läuft als eigenständiges Programm unter **Windows, macOS und Linux**.
 
 ## Schnellstart (aus dem Quellcode)
@@ -292,9 +293,13 @@ Umschalt+Bild↑/↓ oder das Mausrad blättern zurück.
 python -m unittest discover -s tests -v
 ```
 
-39 Tests: Daemon-Protokoll Ende-zu-Ende (Signaturen, Replay, Manipulation, Shell-Funktionen, Zeitüberschreitung, Upload und Download mit
-Prüfsumme, Rechte bleiben erhalten, Symlinks, Umbenennen ohne Überschreiben, Löschsperren, Live-Ausgabe mit Abbruch), Statusauswertung, Compose-Befehle und -Suche, Rahmenzeichen im Terminal, Profil-Buttons, Tresor, Master-Passwort merken (Linux-Weg), Schlüsselerzeugung, Profil-Migration.
-Unter Windows werden die Daemon-Tests übersprungen, weil der Daemon nur auf Linux läuft.
+Rund 190 Tests, u. a.: Daemon-Protokoll Ende-zu-Ende (Signaturen, Replay, Manipulation, Upload und Download mit
+Prüfsumme, Rechte, Symlinks, Löschsperren, Live-Ausgabe mit Abbruch), Fortsetzen abgebrochener Übertragungen und
+Neuverbinden, Verschieben, Suche, Ordner-Sync (jeder Fall dreimal: PC ↔ PC, PC ↔ Server mit Daemon, PC ↔ Server
+über reines SSH – Konflikte, Papierkorb, Notbremse, Vorschau, Wiederholt-Wächter, Verbindungsabbruch), jede
+Ausnahme-Gruppe mit Treffern und Nicht-Treffern, Statusauswertung, Compose, Terminal-Rahmenzeichen, Tresor,
+Schlüssel, Profil-Migration. Unter Windows und macOS werden die Tests mit Daemon bzw. SSH-Server übersprungen,
+weil diese Seite nur auf Linux läuft.
 
 ## Bekannte Grenzen
 
@@ -302,6 +307,9 @@ Unter Windows werden die Daemon-Tests übersprungen, weil der Daemon nur auf Lin
 * Läuft auf dem Server noch der alte `vanguard_daemon` (v4, Port 50005), stört das nicht, weil v6 Port 50105 nutzt.
   Der alte Dienst kann bei Gelegenheit abgeschaltet werden (`sudo systemctl disable --now vanguard_daemon`).
 * Programme mit Mausbedienung im Terminal (z. B. `mc` mit Maus) werden nur über die Tastatur bedient.
+* Ordner-Sync: Ein Paar gleicht nur ab, solange der Commander läuft und mit dem Server des Paars verbunden ist
+  (Hintergrunddienst ist geplant). Von der `.gitignore` gilt nur die im obersten Ordner, Ausnahmen mit `!` werden
+  nicht unterstützt (solche Dateien bleiben ausgeschlossen).
 
 ## Aufbau
 
@@ -316,6 +324,12 @@ vanguard_commander/
   ssh.py                      paramiko: Anmeldung, Host-Keys, exec, SFTP, Kanäle
   protocol.py                 Daemon-Protokoll v5 (Client)
   backends.py                 DaemonBackend (root) / SshBackend (Fallback)
+  transfer.py                 Übertragen: parallel, Fortsetzen, Neuverbinden, Verschieben
+  servercopy.py               Kopieren/Verschieben auf dem Server selbst (Strg+X/C/V)
+  search.py                   Suche in allen Unterordnern (lokal und Server, auch BusyBox)
+  sync/                       Ordner-Sync ohne Qt: engine.py (Drei-Wege-Vergleich, Vorschau, Notbremse),
+                              sides.py (PC- und Server-Seite, Papierkorb), state.py (SQLite je Paar),
+                              excludes.py + default_excludes.json (Ausnahme-Gruppen)
   presets.py                  Vorlagen für eigene Buttons
   serverinfo.py               Server-Status, Compose-Befehle und -Suche (ohne Qt, testbar)
   termfilter.py               Rahmen-/Linienzeichen fürs Terminal
