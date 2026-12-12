@@ -150,6 +150,12 @@ def local_search_job(root: str, query: str, task) -> dict:
     return fsearch.local_search(root, query, task.cancelled, lambda n, d: task.progress.emit((n, d)))
 
 
+# Server ohne Docker (NAS, BusyBox): verständliche Meldung statt „docker: Kommando nicht gefunden“
+NO_DOCKER_GUARD = ("PATH=\"$PATH:/usr/local/bin:/snap/bin\"; command -v docker >/dev/null 2>&1 || { echo 'Docker ist auf diesem Server nicht installiert – "
+                   "es gibt hier keinen Daemon.'; echo 'Der Commander arbeitet im Nur-SSH-Modus: Dateien, Suche, Sync "
+                   "und Terminal funktionieren normal (typisch für NAS-Geräte).'; exit 0; }; ")
+
+
 SEARCH_TIP = ("Tippen filtert die angezeigte Liste – der Ordner bleibt, wo er ist.\n"
               "Enter oder „Suchen“ durchsucht alle Unterordner; die Treffer erscheinen in einem eigenen Fenster,\n"
               "dort führt „Im Ordner anzeigen“ (Doppelklick) zur Datei.\n\n"
@@ -807,17 +813,36 @@ class FileManagerTab(QWidget):
                                      lambda c=c: self.run_custom(c), bg="#2b2d42", fg=YELLOW, tip=tip))
 
         head("🛡️ Vanguard-Daemon")
-        lay.addWidget(button("🔍 Status", lambda: self.main.run_cmd(
-            "docker ps -a --filter name=vanguard-node --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Labels}}'",
-            as_root=True, title="Daemon-Status"), tip="Zeigt, ob der Daemon-Container läuft"))
+        lay.addWidget(button("🔍 Status", self.daemon_status, tip="Zeigt, ob der Daemon-Container läuft – und in "
+                             "welchem Modus der Commander gerade arbeitet"))
         lay.addWidget(button("📡 Protokoll live", lambda: self.main.open_live(
-            "Vanguard-Daemon", "docker logs -f --tail 100 vanguard-node", as_root=True), fg=YELLOW,
+            "Vanguard-Daemon", NO_DOCKER_GUARD + "docker logs -f --tail 100 vanguard-node", as_root=True), fg=YELLOW,
             tip="Protokoll des Daemons live mitlesen"))
         lay.addWidget(button("🔄 Neu bereitstellen", self.main.redeploy_daemon, bg="#2e7d32", fg="#ffffff",
                              tip="Daemon-Container neu starten bzw. aktualisieren"))
         lay.addWidget(button("⏏️ Daemon entfernen", self.main.remove_daemon, bg="#5a1e1e",
                              tip="Daemon-Container vom Server entfernen – danach läuft alles nur über SSH"))
         lay.addStretch()
+
+    def daemon_status(self):
+        """Daemon-Status – auch auf Servern ohne Docker (NAS, BusyBox) mit einer verständlichen Antwort."""
+        import shlex
+        b = self.main.backend
+        if b is None:
+            QMessageBox.information(self, "Nicht verbunden", "Bitte zuerst mit einem Server verbinden.")
+            return
+        mode = ("Verbunden über den Daemon (root, ohne sudo-Abfragen)" if b.kind == "daemon" else
+                f"Verbunden im Nur-SSH-Modus ({getattr(b, 'reason', '') or 'ohne Daemon'})")
+        cmd = (f"echo {shlex.quote(mode)}; echo; " + NO_DOCKER_GUARD +
+               "if [ -z \"$(docker ps -aq --filter name=vanguard-node)\" ]; then "
+               "echo 'Kein Daemon-Container vorhanden – der Commander arbeitet hier über SSH.'; exit 0; fi; "
+               "docker ps -a --filter name=vanguard-node "
+               "--format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Labels}}'")
+        self.main.run_cmd(cmd, as_root=b.kind != "daemon" and self._has_daemon_setting(), title="Daemon-Status")
+
+    def _has_daemon_setting(self) -> bool:
+        """Ohne Daemon im Profil (z. B. NAS-Vorlage) braucht der Status kein sudo – Docker gibt es dort meist nicht."""
+        return self.main.current_profile().get("daemon_mode", "auto") != "off"
 
     def showEvent(self, ev):
         super().showEvent(ev)

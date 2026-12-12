@@ -30,6 +30,7 @@
 - Local folders the recycle bin refuses can be deleted for good (with confirmation, cancellable)
 
 ### Fixes
+- "🔍 Status" in the daemon section showed "docker: command not found" on servers without Docker (NAS, SSH-only mode) – it now says which mode the Commander is in and that no daemon is needed there; "Protokoll live" likewise
 - Copy on the server (Ctrl+C → Ctrl+V) could rarely end with "return code -15" (daemon 5.2.1)
 - A file that vanished on the other side during a sync was sent back as "new" on the next run
 - Unreadable files (locked, no permission) are skipped instead of breaking the sync run; cancelling while reading changes nothing
