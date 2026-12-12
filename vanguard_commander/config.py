@@ -127,6 +127,7 @@ def clean_host(raw: str) -> tuple[str, int | None]:
 
 SYNC_DIRECTIONS = ("both", "up", "down")
 SYNC_TRIGGERS = ("change", "interval", "manual")
+SYNC_DEFAULT_MIN = 5          # Takt: Voreinstellung nicht unter 5 Minuten
 
 
 def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
@@ -148,11 +149,58 @@ def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
         "direction": raw.get("direction") if raw.get("direction") in SYNC_DIRECTIONS else "both",
         "propagate_deletes": bool(raw.get("propagate_deletes", True)),
         "excludes": [str(x).strip() for x in raw.get("excludes") or [] if str(x).strip()],
-        "trigger": raw.get("trigger") if raw.get("trigger") in SYNC_TRIGGERS else "change",
-        "interval_min": max(1, _as_int(raw.get("interval_min"), 15)),
+        "trigger": raw.get("trigger") if raw.get("trigger") in SYNC_TRIGGERS else "interval",
+        "interval_min": max(1, _as_int(raw.get("interval_min"), SYNC_DEFAULT_MIN)),
         "paused": bool(raw.get("paused", False)),
         "initial": raw.get("initial") if raw.get("initial") in ("merge", "remote", "local") else "merge",
+        "conflict": raw.get("conflict") if raw.get("conflict") in ("copy", "source") else "copy",
+        "trash_days": max(0, min(365, _as_int(raw.get("trash_days"), 30))),
+        "resend_missing": bool(raw.get("resend_missing", True)),
+        # Ausnahme-Gruppen (None = Voreinstellung der Gruppen), .gitignore der Quelle übernehmen
+        "exclude_groups": ([str(x) for x in raw["exclude_groups"] if str(x).strip()]
+                           if isinstance(raw.get("exclude_groups"), list) else None),
+        "use_gitignore": bool(raw.get("use_gitignore", True)),
+        "trash_max_mb": max(0, _as_int(raw.get("trash_max_mb"), 2048)),
+        "trash_skip_mb": max(0, _as_int(raw.get("trash_skip_mb"), 0)),
+        "repeat_max": max(0, _as_int(raw.get("repeat_max"), 10)),
     }
+
+
+def _norm_local(path: str) -> str:
+    import os
+    return os.path.normcase(os.path.normpath(os.path.abspath(path))).rstrip("\\/")
+
+
+def _nested(a: str, b: str, sep: str) -> bool:
+    """Gleich oder einer liegt im anderen."""
+    return a == b or a.startswith(b + sep) or b.startswith(a + sep)
+
+
+def sync_overlap(pair: dict[str, Any], others: list[dict[str, Any]],
+                 profiles: dict[str, dict[str, Any]] | None = None) -> tuple[dict[str, Any], str] | None:
+    """Überschneidet sich ``pair`` mit einem anderen Paar? Gleicher Ordner oder Ober-/Unterordner – auf dem PC
+    oder auf demselben Server. Rückgabe: (anderes Paar, wo) oder None.
+
+    Zwei Paare über denselben Ordner schreiben sich gegenseitig Dateien hin und her (11.12.: flache Kopien im
+    Hub-Hauptverzeichnis). Deshalb wird so ein Paar nicht gespeichert."""
+    import os
+    profiles = profiles or {}
+
+    def server(p):
+        prof = profiles.get(p.get("profile"), {})
+        host = clean_host(prof.get("host", ""))[0].lower() if prof.get("host") else ""
+        return host or f"profil:{p.get('profile')}"
+
+    loc = _norm_local(pair["local"])
+    rem = pair["remote"].rstrip("/") or "/"
+    for o in others:
+        if o.get("id") == pair.get("id"):
+            continue
+        if _nested(loc, _norm_local(o["local"]), os.sep):
+            return o, "PC"
+        if server(o) == server(pair) and _nested(rem, o["remote"].rstrip("/") or "/", "/"):
+            return o, "Server"
+    return None
 
 
 def _as_int(value: Any, default: int) -> int:

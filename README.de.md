@@ -148,12 +148,24 @@ einen beliebigen Ordner auf dem PC mit einem beliebigen Ordner auf einem Server 
 * **Erster Abgleich:** festlegen, welche Seite das Original ist (z. B. „Server ist das Original“) – die andere wird
   daran angeglichen; vorher zeigt der Commander, was passiert, und fragt. Oder „Zusammenführen“ (nichts löschen).
 * **Richtung:** beidseitig, nur hochladen oder nur herunterladen; Löschungen übertragen oder „nie löschen“ (Sicherung)
-* **Wann:** bei Änderung (lokal sofort, Server alle 30 s), alle X Minuten oder nur von Hand; **Pause** hält auch über
-  Neustarts
+* **Wann:** alle X Minuten (Voreinstellung 5), bei Änderung (lokal nach kurzer Zeit, höchstens einmal pro Minute,
+  Server alle 5 Minuten) oder nur von Hand; **Pause** hält auch über Neustarts
 * **Sicher:** SHA-256 je Datei, erst unter Zwischennamen schreiben, auf der Zielseite prüfen, dann umbenennen.
   Beidseitig geändert → beide Fassungen bleiben („… (Konflikt helheim …)“). Überschriebenes und Gelöschtes kommt in
-  den Sync-Papierkorb (`.vanguard-sync/papierkorb`, 30 Tage). **Notbremse** ab 50 Dateien bzw. 20 %.
-* **Ausschlüsse:** `.git/`, `__pycache__/`, `*.tmp` usw. immer; eigene Muster je Paar (z. B. `pruefkatalog/`)
+  den Sync-Papierkorb (`.vanguard-sync/papierkorb`; Frist und **Größengrenze** je Paar, älteste Einträge zuerst raus).
+  **Notbremse** ab 50 Dateien bzw. 20 %. **Wiederholt-Wächter:** ändert sich eine Datei ständig (Live-Datenbank,
+  Protokoll), hält das Paar an und fragt.
+* **Vorschau:** vor dem ersten Abgleich und nach jeder Änderung der Ausnahmen – Dateien und Größe je Ordner, mit
+  Warnungen bei Datenbanken, Geheimnissen, Live-Dateien und großen Mengen. Erst nach Bestätigung wird übertragen.
+* **Auswahl:** Ordnerbaum der Quelle mit Häkchen, Größe und Dateizahl je Ordner. Abgewählt = wird nicht
+  synchronisiert.
+* **Ausnahmen:** Der Sync gleicht Arbeitsdateien ab, er ist kein Systembackup. Standardmäßig bleiben draußen:
+  Betriebssystem-Reste (Windows, macOS, Linux), `.git/`, Python- und Node-Umgebungen und Caches (auch nach Inhalt
+  erkannt: `pyvenv.cfg`, `CACHEDIR.TAG`), Editor-Reste und **Geheimnisse** (`.env`, Schlüssel …). Datenbanken,
+  Build-Ausgaben und Editor-Einstellungen lassen sich zuschalten. Muster aus der `.gitignore` der Quelle werden
+  übernommen. Die Gruppen stehen in `vanguard_commander/sync/default_excludes.json` – ergänzbar ohne Code-Änderung,
+  auch über eine eigene `sync_excludes.json` im Einstellungsordner.
+* Zwei Paare dürfen sich nicht überschneiden (gleicher Ordner oder Ober-/Unterordner, auf dem PC wie auf dem Server).
 * Ein Paar gleicht ab, solange der Commander mit dem Server des Paars verbunden ist.
 
 ## NAS-Geräte

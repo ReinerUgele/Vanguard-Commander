@@ -2,6 +2,40 @@
 
 ## 6.4.0 Beta 1
 
+* New: **folder tree with checkboxes** in the pair dialog (tab "Auswahl") – the source folder, local or on the
+  server, with size and file count per folder; folders that look like databases, caches, environments or secrets are
+  marked. Unchecked = not synced; the choice is written as patterns (`/Vault/`) into the pair's own exclusions, so
+  tree and text field show the same list. Changeable at any time
+* New: **default exclusions in groups** (tab "Ausnahmen"): sync internals and open databases (always), Windows,
+  macOS, Linux, version control, Python, Node/web, caches, editor leftovers, **secrets** (`.env`, keys …; warning when
+  switched off) – on by default; databases, build output and editor settings can be switched on. Detection by
+  content: any folder with `pyvenv.cfg` (Python environment under any name), `CACHEDIR.TAG`, `target/` next to
+  `Cargo.toml`. The groups live in `sync/default_excludes.json` (extendable without code changes, also via
+  `sync_excludes.json` in the settings folder). `*.lock` is no longer excluded (lock files like `Cargo.lock` belong to
+  the project); LibreOffice lock files `.~lock.*` are
+* New: patterns from the source's **`.gitignore`** are used (option, on by default; `!` exceptions are not supported
+  – such files stay excluded)
+* New: **preview** before the first sync and after every change of the exclusions: files and size per top-level
+  folder, warnings for databases, secrets, live files and large amounts (over 10,000 files or 1 GB). Nothing is
+  transferred before confirmation
+* New: exclusions changed while files are already at the target → "leave them" (default) or "move them to the
+  target's sync recycle bin" (only files the sync put there and that are unchanged). Nothing is ever deleted at the
+  source
+* Safety: **pairs must not overlap** – the same folder, or a parent/subfolder of it, on the PC or on the same server
+  is refused when saving and blocked for existing pairs (cause of flat copies landing in the wrong folder)
+* Safety: **sync recycle bin with a size limit** per pair (default 2 GB per side; oldest entries are removed first,
+  logged); optionally files above X MB are not kept, only logged. The bin size is shown in the overview
+* Safety: **repeat guard** – if the same file is transferred more than 10 times within an hour, the pair pauses and
+  asks: exclude it, keep syncing (wanted live file) or stay paused. Catches live databases and logs
+* Change: default schedule **every 5 minutes**; shorter only after confirmation. "On change" checks the server every
+  5 minutes (was 30 s) and runs at most once per minute
+* New per pair (one direction only): **conflicts** – keep a conflict copy, or "source wins" (the target becomes an
+  exact mirror; own edits at the target are replaced, own new files stay); **inbox** – files the target picks up
+  (moves/deletes) are not sent again, only new or changed ones; **sync recycle bin** – off, 1, 7 or 30 days (the first
+  alignment always uses it)
+* Safety: with one direction the **source side is never written to** – nothing is created there (not even
+  `.vanguard-sync`) and its recycle bin is not cleaned up. "Original" and direction must match (e.g. "only download"
+  cannot be combined with "PC is the original")
 * Review fixes: a file that cannot be read (locked by another program, no permission) is skipped instead of
   breaking the whole run; cancelling while the sync is still reading changes nothing; names that cannot exist on
   this PC (Windows: `: ? * < > | "`, CON/NUL …, trailing dot; Windows/macOS: names differing only in upper/lower
@@ -15,8 +49,7 @@
   again when the folders of a pair are changed
 * Safety (after the first real test): **open databases are never touched** – SQLite work files (`-wal`, `-shm`,
   `-journal`) are never synced, and a database with such a file next to it is skipped until it is closed
-* Safety: **first sync of a pair** with more than 1,000 files or 2 GB stops and asks first ("stimmen die beiden
-  Ordner?")
+* Safety: the **first sync of a pair** always stops and asks first (see preview above)
 * Fix: a file that was fetched and then vanished on the other side during the same run was sent back as "new" on
   the next run. Now it counts as deleted there. The run log now records the checksum actually transferred
 * New: **folder synchronisation** – new tab "🔁 Sync". Keep any folder on the PC in sync with any folder on a server

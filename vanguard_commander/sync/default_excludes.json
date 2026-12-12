@@ -1,0 +1,109 @@
+{
+  "_info": [
+    "Standard-Ausnahmen des Ordner-Sync, in Gruppen. Ergänzen ohne Code-Änderung: hier eintragen – oder eine Datei",
+    "sync_excludes.json im Einstellungsordner des Commanders anlegen (gleicher Aufbau; Gruppen mit gleicher id ersetzen diese hier).",
+    "default: always = immer aktiv (nicht abwählbar), on = bei neuen Paaren an, off = bei neuen Paaren aus.",
+    "Muster wie .gitignore: name/ = Ordner überall, /name/ = nur ab der Wurzel, **/a/b/ = Ordner a/b überall, *.tmp = Dateien.",
+    "markers: Erkennung nach Inhalt. dir_contains = Ordner, in dem diese Datei liegt; dir_named + sibling = Ordner dieses",
+    "Namens, neben dem diese Datei liegt (target/ nur mit Cargo.toml daneben)."
+  ],
+  "version": 1,
+  "groups": [
+    {
+      "id": "intern",
+      "name": "Sync intern / Teildateien",
+      "default": "always",
+      "patterns": [".vanguard-sync/", "*.vanguard-part", ".*.vcpart-*", "*.partial", "*.part", "*.crdownload"]
+    },
+    {
+      "id": "db_open",
+      "name": "Offene Datenbanken",
+      "default": "always",
+      "hint": "Arbeitsdateien geöffneter Datenbanken. Solange eine davon daneben liegt, wird die Datenbank selbst nicht angefasst.",
+      "patterns": ["*-wal", "*-shm", "*-journal"]
+    },
+    {
+      "id": "windows",
+      "name": "Windows",
+      "default": "on",
+      "patterns": ["Thumbs.db", "ehthumbs.db", "desktop.ini", "$RECYCLE.BIN/", "System Volume Information/", "~$*", "*.tmp"]
+    },
+    {
+      "id": "macos",
+      "name": "macOS",
+      "default": "on",
+      "patterns": [".DS_Store", "._*", ".Spotlight-V100/", ".Trashes/", ".fseventsd/", ".TemporaryItems/", ".AppleDouble/",
+                   ".DocumentRevisions-V100/"]
+    },
+    {
+      "id": "linux",
+      "name": "Linux",
+      "default": "on",
+      "patterns": [".Trash-*/", ".directory", "*~", ".nfs*", "lost+found/"]
+    },
+    {
+      "id": "vcs",
+      "name": "Versionsverwaltung",
+      "default": "on",
+      "patterns": [".git/", ".svn/", ".hg/"]
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "default": "on",
+      "hint": "Dazu jeder Ordner mit einer pyvenv.cfg – so werden Umgebungen unter jedem Namen erkannt.",
+      "patterns": ["__pycache__/", "*.pyc", "*.pyo", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".tox/", ".nox/",
+                   "*.egg-info/", ".ipynb_checkpoints/", ".venv/", "venv/"],
+      "markers": [{"dir_contains": "pyvenv.cfg", "label": "Python-Umgebung"}]
+    },
+    {
+      "id": "node",
+      "name": "Node / Web",
+      "default": "on",
+      "patterns": ["node_modules/", ".npm/", "**/.yarn/cache/", ".pnpm-store/", ".next/", ".nuxt/", ".parcel-cache/", ".turbo/",
+                   ".svelte-kit/"]
+    },
+    {
+      "id": "caches",
+      "name": "Allgemeine Caches",
+      "default": "on",
+      "hint": "Dazu jeder Ordner mit einer CACHEDIR.TAG (Standard-Markierung für Cache-Ordner) und target/ neben einer Cargo.toml.",
+      "patterns": [".cache/", ".gradle/", "**/.m2/repository/", ".terraform/"],
+      "markers": [{"dir_contains": "CACHEDIR.TAG", "label": "Cache"},
+                  {"dir_named": "target", "sibling": "Cargo.toml", "label": "Rust-Build"}]
+    },
+    {
+      "id": "editor_tmp",
+      "name": "Editor-Reste",
+      "default": "on",
+      "patterns": ["*.swp", "*.swo", "**/.idea/workspace.xml", ".~lock.*"]
+    },
+    {
+      "id": "secrets",
+      "name": "Geheimnisse",
+      "default": "on",
+      "warn_off": "Zugangsdaten und Schlüssel werden dann mit übertragen – auch Passwörter in .env-Dateien. Wirklich abwählen?",
+      "hint": "Achtung: *.key trifft auch Keynote-Präsentationen, *secret* auch Namen wie „secretary“.",
+      "patterns": [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "*.pfx", "*.p12", "*schluessel*", "*secret*"]
+    },
+    {
+      "id": "databases",
+      "name": "Datenbanken",
+      "default": "off",
+      "warn_found": "Datenbanken lieber über Sicherungspakete übertragen: eine Kopie mitten im Schreiben ist unbrauchbar, und jede Änderung überträgt die ganze Datei neu.",
+      "patterns": ["*.db", "*.sqlite", "*.sqlite3"]
+    },
+    {
+      "id": "build",
+      "name": "Build-Ausgaben",
+      "default": "off",
+      "patterns": ["build/", "dist/", "out/", "*.o", "*.obj"]
+    },
+    {
+      "id": "editor_cfg",
+      "name": "Editor-Einstellungen",
+      "default": "off",
+      "patterns": [".vscode/", ".idea/"]
+    }
+  ]
+}

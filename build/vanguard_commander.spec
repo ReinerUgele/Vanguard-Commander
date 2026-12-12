@@ -17,6 +17,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "vanguard_commander" / "server" / "vanguard_node_daemon.py"), "vanguard_commander/server"),
            (str(ROOT / "vanguard_commander" / "resources" / "vanguard.png"), "vanguard_commander/resources"),
+           (str(ROOT / "vanguard_commander" / "sync" / "default_excludes.json"), "vanguard_commander/sync"),
            (str(ROOT / "LICENSE"), "."), (str(ROOT / "THIRD_PARTY_NOTICES.md"), ".")],
     hiddenimports=["pyte", "bcrypt"],
     excludes=["tkinter", "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets", "PyQt6.QtMultimedia",

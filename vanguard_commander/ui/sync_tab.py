@@ -2,10 +2,11 @@
 # Copyright (C) 2026 The Vanguard Commander Authors (siehe AUTHORS)
 """Reiter „Sync“: Ordnerpaare (PC ↔ Server) anlegen, überwachen und abgleichen.
 
-Die Arbeit macht der Kern in :mod:`vanguard_commander.sync`. Dieser Reiter plant nur:
-* „Bei Änderung“: lokale Ordner werden überwacht (kurz nach der letzten Änderung abgleichen), der Server wird
-  alle 30 s mitgeprüft (ein Abgleich ohne Änderungen kostet nur eine Auflistung).
-* „Alle X Minuten“ / „Nur von Hand“.
+Die Arbeit macht der Kern in :mod:`vanguard_commander.sync`, die Dialoge stehen in :mod:`.sync_dialog`.
+Dieser Reiter plant nur:
+* „Alle X Minuten“ (Voreinstellung 5) / „Nur von Hand“.
+* „Bei Änderung“: der oberste PC-Ordner wird überwacht (kurz nach der letzten Änderung abgleichen, höchstens
+  einmal pro Minute), der Server wird alle 5 Minuten mitgeprüft.
 Es läuft immer nur ein Abgleich gleichzeitig. Ein Paar läuft, solange der Commander mit dem Server seines Profils
 verbunden ist (später: Hintergrunddienst).
 """
@@ -21,27 +22,21 @@ from pathlib import Path
 from PyQt6.QtCore import QFileSystemWatcher, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
+    QMessageBox, QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import paths, protocol
-from ..config import normalize_sync_pair
+from .. import paths
+from ..config import sync_overlap
 from ..sync import LocalSide, PairConfig, RemoteSide, StateDB, SyncEngine
-from ..sync.sides import DEFAULT_EXCLUDES, SYNC_DIR, excluded
-from ..transfer import fmt_duration, local_delete_problem
+from ..sync.sides import SYNC_DIR
+from ..transfer import fmt_duration
+from .sync_dialog import DIRECTIONS, TRIGGERS, PreviewDialog, SyncPairDialog, rules_of
 from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
-DIRECTIONS = [("both", "⇄ Beidseitig"), ("up", "→ Nur hochladen (PC → Server)"),
-              ("down", "← Nur herunterladen (Server → PC)")]
-TRIGGERS = [("change", "Bei Änderung"), ("interval", "Alle X Minuten"), ("manual", "Nur von Hand")]
-INITIALS = [("", "— bitte wählen —"),
-            ("remote", "Server ist das Original → PC wird angeglichen (herunterladen)"),
-            ("local", "PC ist das Original → Server wird angeglichen (hochladen)"),
-            ("merge", "Zusammenführen → nichts löschen, Unterschiede als Konfliktkopien")]
-REMOTE_CHECK_S = 30            # „bei Änderung“: so oft wird der Server mitgeprüft
+REMOTE_CHECK_S = 300           # „bei Änderung“: so oft wird der Server mitgeprüft (Takt nicht unter 5 Minuten)
 LOCAL_QUIET_S = 3              # so lange nach der letzten lokalen Änderung warten
+CHANGE_GAP_S = 60              # „bei Änderung“: höchstens ein Abgleich pro Minute
 
 
 def state_path(pair_id: str) -> Path:
@@ -50,230 +45,6 @@ def state_path(pair_id: str) -> Path:
 
 def short(path: str, n: int = 48) -> str:
     return path if len(path) <= n else "…" + path[-(n - 1):]
-
-
-# ============================================================================ Ordnerwahl auf dem Server
-class RemoteFolderDialog(QDialog):
-    def __init__(self, parent, backend, start: str):
-        super().__init__(parent)
-        self.setWindowTitle("Ordner auf dem Server wählen")
-        self.resize(520, 460)
-        self.backend = backend
-        v = QVBoxLayout(self)
-        row = QHBoxLayout()
-        self.path = QLineEdit(start or "/")
-        self.path.returnPressed.connect(lambda: self.go(self.path.text().strip()))
-        row.addWidget(self.path)
-        row.addWidget(button("⬆", lambda: self.go(posixpath.dirname(self.cur.rstrip("/")) or "/"), bg="#2c313a",
-                             tip="Eine Ebene höher"))
-        row.addWidget(button("📁 Neu", self.new_dir, bg="#2c313a", tip="Neuen Ordner hier anlegen"))
-        v.addLayout(row)
-        self.list = QListWidget()
-        self.list.itemDoubleClicked.connect(lambda it: self.go(it.data(Qt.ItemDataRole.UserRole)))
-        v.addWidget(self.list)
-        self.info = QLabel("")
-        self.info.setStyleSheet(f"color: {GREY};")
-        v.addWidget(self.info)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Diesen Ordner nehmen")
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        v.addWidget(bb)
-        self.cur = "/"
-        self.go(start or "/")
-
-    def go(self, path: str):
-        path = protocol.norm_remote(path or "/")
-        try:
-            entries = self.backend.list_dir(path, quiet=True)
-        except Exception as exc:  # noqa: BLE001
-            self.info.setText(f"⚠️ {exc}")
-            return
-        self.cur = path
-        self.path.setText(path)
-        self.list.clear()
-        for e in sorted((e for e in entries if e.get("dir")), key=lambda e: e["name"].lower()):
-            it = QListWidgetItem(f"📁 {e['name']}")
-            it.setData(Qt.ItemDataRole.UserRole, posixpath.join(path, e["name"]))
-            self.list.addItem(it)
-        self.info.setText("Doppelklick öffnet einen Ordner.")
-
-    def new_dir(self):
-        from PyQt6.QtWidgets import QInputDialog
-        name, ok = QInputDialog.getText(self, "Neuer Ordner", "Name:")
-        if ok and name.strip() and "/" not in name:
-            try:
-                self.backend.mkdir(posixpath.join(self.cur, name.strip()))
-                self.go(posixpath.join(self.cur, name.strip()))
-            except Exception as exc:  # noqa: BLE001
-                QMessageBox.warning(self, "Neuer Ordner", str(exc))
-
-    def selected(self) -> str:
-        return self.cur
-
-
-# ============================================================================ Paar anlegen / bearbeiten
-class SyncPairDialog(QDialog):
-    def __init__(self, tab: "SyncTab", pair: dict | None = None, local: str = "", remote: str = "",
-                 profile: str = ""):
-        super().__init__(tab)
-        self.tab, self.main = tab, tab.main
-        self.pair = pair
-        self.setWindowTitle("Sync-Paar bearbeiten" if pair else "Ordner synchronisieren")
-        self.setMinimumWidth(640)
-        p = pair or {}
-        v = QVBoxLayout(self)
-        form = QFormLayout()
-        self.f_name = QLineEdit(p.get("name", ""))
-        self.f_name.setPlaceholderText("z. B. Luna docs")
-        form.addRow("Name:", self.f_name)
-
-        row = QHBoxLayout()
-        self.f_local = QLineEdit(p.get("local", local))
-        self.f_local.setPlaceholderText("Ordner auf diesem PC")
-        row.addWidget(self.f_local)
-        row.addWidget(button("Durchsuchen …", self.pick_local, bg="#2c313a"))
-        form.addRow("💻 Ordner auf dem PC:", row)
-
-        self.f_profile = QComboBox()
-        names = list(self.main.config.profiles)
-        self.f_profile.addItems(names)
-        want = p.get("profile") or profile or self.main.current_profile_name()
-        if want in names:
-            self.f_profile.setCurrentText(want)
-        form.addRow("🐧 Server (Profil):", self.f_profile)
-        row = QHBoxLayout()
-        self.f_remote = QLineEdit(p.get("remote", remote))
-        self.f_remote.setPlaceholderText("/pfad/auf/dem/server")
-        row.addWidget(self.f_remote)
-        row.addWidget(button("Durchsuchen …", self.pick_remote, bg="#2c313a",
-                             tip="Geht, wenn der Commander mit diesem Profil verbunden ist"))
-        form.addRow("📂 Ordner auf dem Server:", row)
-
-        self.f_init = QComboBox()
-        for key, label in INITIALS:
-            self.f_init.addItem(label, key)
-        if pair:
-            self.f_init.setCurrentIndex([k for k, _ in INITIALS].index(p.get("initial", "merge")))
-        self.f_init.setToolTip("Welche Seite stimmt? Beim ersten Abgleich wird die andere Seite genau daran "
-                               "angeglichen:\nAbweichende Dateien werden ersetzt, Dateien, die nur dort liegen, "
-                               "kommen in den Sync-Papierkorb (30 Tage, wiederherstellbar).\nVorher zeigt der "
-                               "Commander, was passieren würde, und fragt. Danach gilt die normale Richtung.")
-        form.addRow("Erster Abgleich:", self.f_init)
-        init_hint = QLabel("Gilt nur für den ersten Abgleich – und wieder, wenn du die Ordner des Paars änderst.")
-        init_hint.setStyleSheet(f"color: {GREY};")
-        form.addRow("", init_hint)
-
-        self.f_dir = QComboBox()
-        for key, label in DIRECTIONS:
-            self.f_dir.addItem(label, key)
-        self.f_dir.setCurrentIndex([k for k, _ in DIRECTIONS].index(p.get("direction", "both")))
-        form.addRow("Richtung:", self.f_dir)
-        self.f_del = QCheckBox("Löschungen übertragen")
-        self.f_del.setChecked(p.get("propagate_deletes", True))
-        self.f_del.setToolTip("An: Was auf einer Seite gelöscht wird, kommt auf der anderen in den Sync-Papierkorb "
-                              "(30 Tage).\nAus: „nur hin, nie löschen“ – gut für Sicherungen.")
-        form.addRow("", self.f_del)
-
-        row = QHBoxLayout()
-        self.f_trig = QComboBox()
-        for key, label in TRIGGERS:
-            self.f_trig.addItem(label, key)
-        self.f_trig.setCurrentIndex([k for k, _ in TRIGGERS].index(p.get("trigger", "change")))
-        self.f_min = QSpinBox()
-        self.f_min.setRange(1, 24 * 60)
-        self.f_min.setSuffix(" min")
-        self.f_min.setValue(p.get("interval_min", 15))
-        self.f_trig.currentIndexChanged.connect(lambda _i: self.f_min.setEnabled(self.f_trig.currentData() == "interval"))
-        self.f_min.setEnabled(self.f_trig.currentData() == "interval")
-        row.addWidget(self.f_trig)
-        row.addWidget(self.f_min)
-        row.addStretch()
-        form.addRow("Abgleichen:", row)
-
-        self.f_ex = QPlainTextEdit("\n".join(p.get("excludes", [])))
-        self.f_ex.setPlaceholderText("Eigene Ausschlüsse, eins pro Zeile, z. B.\npruefkatalog/\nzeugnisse/\n*.bak")
-        self.f_ex.setFixedHeight(80)
-        self.f_ex.setToolTip("„name/“ = Ordner dieses Namens (überall) · „docs/zeugnisse/“ = genau dieser Ordner · "
-                             "„*.bak“ = Dateien · Groß-/Kleinschreibung egal")
-        form.addRow("Nie synchronisieren:", self.f_ex)
-        std = QLabel("Immer ausgeschlossen: " + "  ".join(DEFAULT_EXCLUDES))
-        std.setWordWrap(True)
-        std.setStyleSheet(f"color: {GREY};")
-        form.addRow("", std)
-        v.addLayout(form)
-        hint = QLabel("Sicher: Vor dem ersten Abgleich zeigt der Commander, was passieren würde, und fragt. "
-                      "Überschriebenes und Gelöschtes landet im Sync-Papierkorb "
-                      f"({SYNC_DIR}/papierkorb, 30 Tage). Jede Datei wird per SHA-256 geprüft; geöffnete Datenbanken "
-                      "werden nie angefasst.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {GREEN};")
-        v.addWidget(hint)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.check_and_accept)
-        bb.rejected.connect(self.reject)
-        v.addWidget(bb)
-        if not self.f_name.text() and self.f_local.text():
-            self.f_name.setText(Path(self.f_local.text()).name)
-
-    def pick_local(self):
-        d = QFileDialog.getExistingDirectory(self, "Ordner auf dem PC", self.f_local.text() or str(Path.home()))
-        if d:
-            self.f_local.setText(str(Path(d)))
-            if not self.f_name.text():
-                self.f_name.setText(Path(d).name)
-
-    def pick_remote(self):
-        prof = self.f_profile.currentText()
-        if self.main.backend is None or prof != self.main.current_profile_name():
-            QMessageBox.information(self, "Server", f"Zum Durchsuchen bitte zuerst mit „{prof}“ verbinden – "
-                                    "oder den Pfad eintippen.")
-            return
-        dlg = RemoteFolderDialog(self, self.main.backend, self.f_remote.text() or (self.main.conn.home or "/"))
-        if dlg.exec():
-            self.f_remote.setText(dlg.selected())
-
-    def check_and_accept(self):
-        local = self.f_local.text().strip()
-        remote = self.f_remote.text().strip()
-        if not local or not Path(local).is_dir():
-            QMessageBox.warning(self, "Ordner", "Bitte einen vorhandenen Ordner auf dem PC wählen.")
-            return
-        if problem := local_delete_problem(Path(local)):
-            QMessageBox.warning(self, "Ordner", problem.replace("wird nicht gelöscht", "eignet sich nicht zum Synchronisieren"))
-            return
-        if not remote.startswith("/"):
-            QMessageBox.warning(self, "Ordner", "Der Server-Ordner muss ein absoluter Pfad sein (beginnt mit /).")
-            return
-        remote = protocol.norm_remote(remote)
-        if remote == "/" or (problem := protocol.write_problem(posixpath.join(remote, "x"))) or \
-                protocol.delete_problem(remote):
-            QMessageBox.warning(self, "Ordner", problem or f"{remote} ist ein Systemordner und eignet sich nicht.")
-            return
-        prof = self.f_profile.currentText()
-        if not prof:
-            QMessageBox.warning(self, "Server", "Bitte ein Server-Profil wählen.")
-            return
-        if not self.f_init.currentData():
-            QMessageBox.warning(self, "Erster Abgleich", "Bitte festlegen, welche Seite das Original ist – "
-                                "oder „Zusammenführen“ wählen.")
-            self.f_init.setFocus()
-            return
-        pid = (self.pair or {}).get("id") or os.urandom(4).hex()
-        for other in self.tab.pairs():
-            if other["id"] == pid:
-                continue
-            if other["profile"] == prof and other["remote"] == remote and \
-                    os.path.normcase(other["local"]) == os.path.normcase(local):
-                QMessageBox.warning(self, "Doppelt", f"Dieses Paar gibt es schon: „{other['name']}“.")
-                return
-        self.result_pair = normalize_sync_pair({
-            "id": pid, "name": self.f_name.text().strip(), "local": str(Path(local)), "profile": prof,
-            "remote": remote, "direction": self.f_dir.currentData(), "propagate_deletes": self.f_del.isChecked(),
-            "excludes": [x.strip() for x in self.f_ex.toPlainText().splitlines() if x.strip()],
-            "trigger": self.f_trig.currentData(), "interval_min": self.f_min.value(),
-            "paused": (self.pair or {}).get("paused", False), "initial": self.f_init.currentData()})
-        self.accept()
 
 
 # ============================================================================ Protokoll / Konflikte
@@ -384,15 +155,15 @@ class SyncTab(QWidget):
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color: {GREY};")
         v.addWidget(intro)
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(["Name", "💻 PC", "🐧 Server", "Richtung", "Abgleich", "Status",
-                                              "Zuletzt"])
+                                              "Zuletzt", "Papierkorb"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         hh = self.table.horizontalHeader()
-        for c in range(7):
+        for c in range(8):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.table.cellDoubleClicked.connect(lambda _r, _c: self.edit_pair())
@@ -416,7 +187,7 @@ class SyncTab(QWidget):
         self.b_conf = button("⚠️ Konflikte", self.show_conflicts,
                              tip="Konfliktkopien anzeigen: „… (Konflikt <Rechner> <Datum>)“")
         self.b_trash = button("🗑️ Papierkorb", self.show_trash,
-                              tip="Sync-Papierkorb öffnen – Überschriebenes und Gelöschtes der letzten 30 Tage")
+                              tip="Sync-Papierkorb öffnen – Überschriebenes und Gelöschtes (Frist und Größe je Paar)")
         self.b_stop = button("⏹ Abbrechen", self.cancel_running, bg="#5a1e1e", tip="Laufenden Abgleich abbrechen")
         self.b_del = button("✖ Entfernen", self.remove_pair, bg="#5a1e1e",
                             tip="Paar entfernen – die Ordner und Dateien bleiben unverändert")
@@ -448,15 +219,24 @@ class SyncTab(QWidget):
         for p in self.pairs():
             r = t.rowCount()
             t.insertRow(r)
-            if p["paused"]:
-                status, color = "⏸ pausiert", GREY
+            hit = self._overlap(p)
+            if hit:
+                status, color = f"⚠ überschneidet sich mit „{hit[0]['name']}“ ({hit[1]}) – bitte ändern", RED
+            elif p["paused"]:
+                status, color = self._status.get(p["id"], ("⏸ pausiert", GREY))
+                if not status.startswith("⏸"):
+                    status, color = "⏸ pausiert", GREY
             else:
                 status, color = self._status.get(p["id"], self._initial_status(p))
-            last = self._last_text(p)
+            last, trash_bytes = self._last_text(p)
+            lim = p.get("trash_max_mb", 2048)
+            trash_txt = (fmt_bytes(trash_bytes) if trash_bytes is not None else "–") + \
+                (f" / {fmt_bytes(lim * 1024 * 1024)}" if lim else "")
             vals = [p["name"], m(short(p["local"])), m(f"{p['profile']}: {short(p['remote'], 36)}"),
                     dict(DIRECTIONS)[p["direction"]].split(" (")[0] + ("" if p["propagate_deletes"] else ", nie löschen"),
-                    (f"alle {p['interval_min']} min" if p["trigger"] == "interval" else dict(TRIGGERS)[p["trigger"]]),
-                    status, last]
+                    (f"alle {p['interval_min']} min" if p["trigger"] == "interval" else
+                     dict(TRIGGERS)[p["trigger"]].split(" (")[0]),
+                    status, last, trash_txt]
             for c, val in enumerate(vals):
                 it = QTableWidgetItem(val)
                 if c == 0:
@@ -465,6 +245,8 @@ class SyncTab(QWidget):
                     it.setForeground(QColor(color))
                 if c in (1, 2):
                     it.setToolTip(m(p["local"] if c == 1 else f"{p['profile']}: {p['remote']}"))
+                if c == 7:
+                    it.setToolTip("Größe des Sync-Papierkorbs auf der Zielseite nach dem letzten Abgleich / Grenze")
                 t.setItem(r, c, it)
             if p["id"] == keep:
                 t.selectRow(r)
@@ -475,19 +257,23 @@ class SyncTab(QWidget):
             return f"wartet auf Verbindung zu „{p['profile']}“", GREY
         return "bereit", BLUE
 
-    def _last_text(self, p: dict) -> str:
+    def _last_text(self, p: dict) -> tuple[str, int | None]:
         try:
             db = StateDB(state_path(p["id"]))
-            runs = db.runs(1)
+            runs = db.runs(20)
             db.close()
         except Exception:  # noqa: BLE001
-            return ""
+            return "", None
         if not runs:
-            return "noch nie"
+            return "noch nie", None
         r = runs[0]
         when = time.strftime("%d.%m. %H:%M", time.localtime(r["started"]))
         files = r["summary"].get("dateien")
-        return f"{when} · {r['status']}" + (f" · {files} Dateien" if files is not None else "")
+        trash = next((x["summary"]["papierkorb_bytes"] for x in runs if "papierkorb_bytes" in x["summary"]), None)
+        return f"{when} · {r['status']}" + (f" · {files} Dateien" if files is not None else ""), trash
+
+    def _overlap(self, p: dict):
+        return sync_overlap(p, self.pairs(), self.main.config.profiles)
 
     # --- Paare anlegen/bearbeiten --------------------------------------------------------
     def new_pair(self, local: str = "", remote: str = "", profile: str = ""):
@@ -501,7 +287,7 @@ class SyncTab(QWidget):
             self._select(p["id"])
             if self._can_run(p) and QMessageBox.question(
                     self, "Abgleichen", f"„{p['name']}“ jetzt zum ersten Mal abgleichen?\n\n"
-                    "Beim ersten Abgleich wird nichts gelöscht.") == QMessageBox.StandardButton.Yes:
+                    "Zuerst kommt eine Vorschau, was übertragen würde – erst danach wird abgeglichen.") == QMessageBox.StandardButton.Yes:
                 self.enqueue(p["id"])
 
     def edit_pair(self):
@@ -521,9 +307,50 @@ class SyncTab(QWidget):
                     state_path(pid).unlink(missing_ok=True)
                 except OSError:
                     pass
+            else:
+                self._ask_newly_excluded(p, new)
+            self._brake.discard(pid)
             p.clear()
             p.update(new)
             self.save()
+
+    def _ask_newly_excluded(self, old: dict, new: dict) -> None:
+        """Ausnahmen geändert: Was schon am Ziel liegt und jetzt ausgeschlossen ist – liegen lassen (Standard)
+        oder am Ziel in den Sync-Papierkorb? An der Quelle wird nie etwas gelöscht."""
+        try:
+            db = StateDB(state_path(old["id"]))
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            base = db.base()
+            if not base:
+                return
+            dummy = {rel: (0, 0) for rel in base}
+            newly = sorted(set(rules_of(old).apply(dummy)) - set(rules_of(new).apply(dummy)))
+            if not newly:
+                return
+            ex = "\n".join("  " + r for r in newly[:8]) + (f"\n  … und {len(newly) - 8} weitere" if len(newly) > 8 else "")
+            if new["direction"] not in ("up", "down"):
+                QMessageBox.information(self, "Ausnahmen geändert",
+                                        f"{len(newly)} schon abgeglichene Datei(en) sind jetzt ausgeschlossen:\n\n{ex}\n\n"
+                                        "Sie werden nicht mehr abgeglichen und bleiben auf beiden Seiten liegen.")
+                return
+            target = "Server" if new["direction"] == "up" else "PC"
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Ausnahmen geändert")
+            box.setText(f"{len(newly)} Datei(en) liegen schon auf dem {target} (Ziel) und sind jetzt ausgeschlossen:"
+                        f"\n\n{ex}\n\nWas soll mit ihnen am Ziel passieren? An der Quelle wird nichts gelöscht.")
+            keep = box.addButton("Am Ziel liegen lassen", QMessageBox.ButtonRole.AcceptRole)
+            trash = box.addButton("Am Ziel in den Papierkorb", QMessageBox.ButtonRole.DestructiveRole)
+            box.setDefaultButton(keep)
+            box.exec()
+            if box.clickedButton() is trash:
+                db.put("trash_excluded", "1")
+                self.main.log(f"Sync „{new['name']}“: {len(newly)} jetzt ausgeschlossene Datei(en) kommen beim nächsten "
+                              f"Abgleich auf dem {target} in den Sync-Papierkorb (nur unveränderte)")
+        finally:
+            db.close()
 
     def remove_pair(self):
         pid = self._selected_id()
@@ -561,7 +388,7 @@ class SyncTab(QWidget):
     # --- Planung -------------------------------------------------------------------------
     def _can_run(self, p: dict) -> bool:
         return (not p["paused"] and self.main.backend is not None and self.main.conn is not None
-                and self.main.current_profile_name() == p["profile"])
+                and self.main.current_profile_name() == p["profile"] and not self._overlap(p))
 
     def on_connected(self):
         self._last_run.clear()            # nach dem Verbinden: alle Paare dieses Servers einmal abgleichen
@@ -588,7 +415,8 @@ class SyncTab(QWidget):
                 due = now - last >= p["interval_min"] * 60
             elif p["trigger"] == "change" and last is not None:
                 changed = self._dirty.get(p["id"], 0)
-                due = (changed > last and now - changed >= LOCAL_QUIET_S) or now - last >= REMOTE_CHECK_S
+                due = (changed > last and now - changed >= LOCAL_QUIET_S and now - last >= CHANGE_GAP_S) or \
+                    now - last >= REMOTE_CHECK_S
             if due:
                 self.enqueue(p["id"], quiet=True)
 
@@ -598,8 +426,11 @@ class SyncTab(QWidget):
             return
         if not self._can_run(p):
             if not quiet:
-                QMessageBox.information(self, "Sync", f"Für „{p['name']}“ bitte zuerst mit „{p['profile']}“ "
-                                        "verbinden." if not p["paused"] else f"„{p['name']}“ ist pausiert.")
+                hit = self._overlap(p)
+                QMessageBox.information(self, "Sync", (
+                    f"„{p['name']}“ überschneidet sich mit „{hit[0]['name']}“ ({hit[1]}) – bitte einen der beiden "
+                    "Ordner ändern." if hit else f"„{p['name']}“ ist pausiert." if p["paused"] else
+                    f"Für „{p['name']}“ bitte zuerst mit „{p['profile']}“ verbinden."))
             return
         if allow:
             self._brake.discard(pid)
@@ -615,7 +446,11 @@ class SyncTab(QWidget):
             return self._next()
         cfg = PairConfig(p["name"], p["local"], p["remote"], direction=p["direction"],
                          propagate_deletes=p["propagate_deletes"], excludes=p["excludes"],
-                         local_label=self.label, remote_label=p["profile"], initial=p.get("initial", "merge"))
+                         groups=p.get("exclude_groups"), use_gitignore=p.get("use_gitignore", True),
+                         local_label=self.label, remote_label=p["profile"], initial=p.get("initial", "merge"),
+                         conflict=p.get("conflict", "copy"), trash_days=p.get("trash_days", 30),
+                         resend_missing=p.get("resend_missing", True), trash_max_mb=p.get("trash_max_mb", 2048),
+                         trash_skip_mb=p.get("trash_skip_mb", 0), repeat_max=p.get("repeat_max", 10))
         backend = self.main.backend
         quiet_run = not allow
 
@@ -669,20 +504,42 @@ class SyncTab(QWidget):
         self._last_run[pid] = time.time()
         name = p["name"] if p else pid
         st = res.get("status")
+        if st == "vorschau":
+            self._brake.add(pid)
+            self._status[pid] = ("⏳ Vorschau – bitte bestätigen", YELLOW)
+            self.main.log(f"Sync „{name}“: Vorschau – {res.get('notbremse')}")
+            self._finish()
+            if not p:
+                return
+            answer = PreviewDialog(self, p, res).exec()
+            if answer == QDialog.DialogCode.Accepted:
+                self.enqueue(pid, allow=True)
+            elif answer == PreviewDialog.EDIT:
+                self._select(pid)
+                self.edit_pair()
+            return
+        if st == "wiederholt":
+            self._status[pid] = ("⏸ angehalten – Datei ändert sich ständig", RED)
+            self.main.log(f"Sync „{name}“ angehalten: {res.get('notbremse')}", error=True)
+            if p:
+                p["paused"] = True
+                self.save()
+            self._finish()
+            if p:
+                self._ask_repeat(p, res)
+            return
         if st == "notbremse":
             self._brake.add(pid)
-            first = str(res.get("notbremse", "")).startswith("Erster Abgleich")
-            self._status[pid] = ("⏳ erster Abgleich – bitte bestätigen" if first else "⛔ Notbremse – bitte prüfen",
-                                 YELLOW if first else RED)
-            self.main.log(f"Sync „{name}“: {'Vorschau' if first else 'Notbremse'} – {res.get('notbremse')}",
-                          error=not first)
+            self._status[pid] = ("⛔ Notbremse – bitte prüfen", RED)
+            self.main.log(f"Sync „{name}“: Notbremse – {res.get('notbremse')}", error=True)
             self._finish()
             if QMessageBox.warning(
-                    self, "Erster Abgleich" if first else "Notbremse",
-                    f"Sync „{name}“ {'– bitte bestätigen' if first else 'angehalten'}:\n\n{res.get('notbremse')}.\n\n"
+                    self, "Notbremse",
+                    f"Sync „{name}“ angehalten:\n\n{res.get('notbremse')}.\n\n"
                     f"Hochladen {res.get('hochladen', 0)} · Herunterladen {res.get('herunterladen', 0)} · "
                     f"Papierkorb PC {res.get('papierkorb_lokal', 0)} · Papierkorb Server {res.get('papierkorb_server', 0)}"
-                    "\n\nTrotzdem ausführen? (Alles Gelöschte und Überschriebene landet im Sync-Papierkorb.)",
+                    "\n\nTrotzdem ausführen? (Gelöschtes und Überschriebenes landet im Sync-Papierkorb, sofern "
+                    "eingeschaltet.)",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
                 self.enqueue(pid, allow=True)
@@ -706,6 +563,41 @@ class SyncTab(QWidget):
                           ("".join(f"\n  {k}: {v}" for k, v in list(errs.items())[:10]) if errs else ""),
                           error=bool(errs))
         self._finish()
+
+    def _ask_repeat(self, p: dict, res: dict) -> None:
+        """Wiederholt-Wächter: ausschließen und weiter – oder gewollt live – oder angehalten lassen."""
+        plan = res.get("plan")
+        rels = [r for r, _n in (plan.repeat if plan else [])]
+        if not rels:
+            return
+        lst = "\n".join(f"  {r}  ({n}× in der letzten Stunde)" for r, n in plan.repeat[:8])
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(f"Sync „{p['name']}“ angehalten")
+        box.setText(f"Diese Datei(en) ändern sich ständig und wurden immer wieder übertragen:\n\n{lst}\n\n"
+                    "Typisch für Live-Datenbanken und Protokolle – die gehören nicht in den Sync. Ausschließen?")
+        b_ex = box.addButton("Ausschließen und fortsetzen", QMessageBox.ButtonRole.AcceptRole)
+        b_ok = box.addButton("Gewollt – weiter abgleichen", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Angehalten lassen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_ex)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_ex:
+            p["excludes"] = p["excludes"] + [f"/{r}" for r in rels if f"/{r}" not in p["excludes"]]
+        elif clicked is b_ok:
+            db = StateDB(state_path(p["id"]))
+            try:
+                db.put_list("repeat_ok", db.get_list("repeat_ok") + rels)
+            finally:
+                db.close()
+        else:
+            return
+        p["paused"] = False
+        self._status.pop(p["id"], None)
+        self.save()
+        self.main.log(f"Sync „{p['name']}“ fortgesetzt – " + ("ausgeschlossen: " if clicked is b_ex else "gewollt live: ")
+                      + ", ".join(rels))
+        self.enqueue(p["id"], quiet=True)
 
     def _failed(self, pid: str, exc):
         p = self.pair(pid)
@@ -758,10 +650,10 @@ class SyncTab(QWidget):
         if not p:
             return
         found = []
-        ex = list(DEFAULT_EXCLUDES) + p["excludes"]
+        rules = rules_of(p)
         for cur, dirs, files in os.walk(p["local"]):
             rel = os.path.relpath(cur, p["local"]).replace(os.sep, "/")
-            dirs[:] = [d for d in dirs if not excluded((d if rel == "." else f"{rel}/{d}") + "/x", ex)]
+            dirs[:] = [d for d in dirs if not rules.excluded(d if rel == "." else f"{rel}/{d}", is_dir=True)]
             found += [os.path.join(cur, f) for f in files if "(Konflikt " in f]
         if not found:
             QMessageBox.information(self, "Konflikte", f"In „{p['name']}“ gibt es keine Konfliktkopien.")
@@ -811,7 +703,12 @@ class SyncTab(QWidget):
         remote_trash = posixpath.join(p["remote"], SYNC_DIR, "papierkorb")
         box = QMessageBox(self)
         box.setWindowTitle(f"Papierkorb – {p['name']}")
-        box.setText(f"Überschriebenes und Gelöschtes bleibt 30 Tage erhalten, sortiert nach Datum und Uhrzeit:\n\n"
+        days = p.get("trash_days", 30)
+        limit = p.get("trash_max_mb", 2048)
+        keep = (f"bleibt {days} Tag(e) erhalten" + (f" (höchstens {fmt_bytes(limit * 1024 * 1024)} je Seite, "
+                                                     "älteste zuerst raus)" if limit else "")
+                if days else "wird bei diesem Paar nicht aufbewahrt (Papierkorb aus)")
+        box.setText(f"Überschriebenes und Gelöschtes {keep}, sortiert nach Datum und Uhrzeit:\n\n"
                     f"PC:      {self.main.masker.text(str(local_trash))}\n"
                     f"Server: {self.main.masker.text(remote_trash)}")
         b_pc = box.addButton("PC-Papierkorb öffnen", QMessageBox.ButtonRole.ActionRole)

@@ -75,6 +75,7 @@ class Base:
         self.Rdir.mkdir()
         self.db = StateDB(self.tmp / "state.sqlite")
         self.cfg = PairConfig("test", str(self.L), str(self.Rdir), local_label="helheim", remote_label="regin")
+        self.cfg.preview = False           # Vorschau hat eigene Tests (PreviewTests)
 
     def tearDown(self):
         self.db.close()
@@ -263,7 +264,7 @@ class Base:
         self.touch(self.Rdir / "neu_auf_server.md", b"n")
         self.touch(self.L / "nur_pc.md", b"veraltet")
         first = self.run_sync(initial="remote")
-        self.assertEqual(first["status"], "notbremse", "Angleichen muss immer erst fragen")
+        self.assertEqual(first["status"], "vorschau", "Angleichen muss immer erst fragen")
         self.assertIn("Server ist das Original", first["notbremse"])
         self.assertTrue((self.L / "nur_pc.md").exists(), "vor der Bestätigung nichts anfassen")
         res = self.run_sync(initial="remote", allow=True)
@@ -343,6 +344,184 @@ class Base:
         self.assertEqual(res["übersprungen"], 3)
         self.assertEqual(sorted(tree(self.L)), ["ok.md"])
 
+    # ---------------------------------------------------------------- Ausnahmen, Vorschau, Wächter (12.12.)
+    def test_default_groups_and_content_markers(self):
+        """Standard-Gruppen und Erkennung nach Inhalt – auf beiden Seiten (PC-Liste per os.walk, Server per Scan)."""
+        for side in (self.L, self.Rdir):
+            tag = "pc" if side == self.L else "srv"
+            for rel in (".env", "proj/node_modules/x.js", "proj/meine_umgebung/pyvenv.cfg",
+                        "proj/meine_umgebung/lib/a.py", "rust/target/debug/bin", "c1/CACHEDIR.TAG", "c1/blob",
+                        "Thumbs.db", ".git/HEAD", "x/__pycache__/m.pyc", "notiz.md~"):
+                self.touch(side / tag / rel, b"weg")
+            for rel in ("rust/Cargo.toml", "other/target/keep.txt", "environment/notes.md", "doc.md", "build/out.txt"):
+                self.touch(side / tag / rel, b"bleibt")
+        res = self.run_sync()
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        want = sorted(f"{t}/{r}" for t in ("pc", "srv") for r in
+                      ("rust/Cargo.toml", "other/target/keep.txt", "environment/notes.md", "doc.md", "build/out.txt"))
+        # auf der jeweils anderen Seite darf nur das Erlaubte angekommen sein
+        self.assertEqual(sorted(k for k in tree(self.Rdir) if k.startswith("pc/")), [w for w in want if w.startswith("pc/")])
+        self.assertEqual(sorted(k for k in tree(self.L) if k.startswith("srv/")), [w for w in want if w.startswith("srv/")])
+
+    def test_gitignore_of_source(self):
+        self.touch(self.L / ".gitignore", b"# Kommentar\n*.log\n/build/\n!wichtig.log\n")
+        for rel in ("a.log", "wichtig.log", "build/out.bin", "sub/build/bleibt.txt", "x.md"):
+            self.touch(self.L / rel, b"1")
+        res = self.run_sync(direction="up")
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual(sorted(tree(self.Rdir)), [".gitignore", "sub/build/bleibt.txt", "x.md"])
+        res = self.run_sync(direction="up", use_gitignore=False)
+        self.assertEqual(sorted(tree(self.Rdir)), [".gitignore", "a.log", "build/out.bin", "sub/build/bleibt.txt",
+                                                   "wichtig.log", "x.md"])
+
+    def test_preview_first_run_and_changed_excludes(self):
+        self.touch(self.L / "docs" / "a.md", b"a" * 100)
+        self.touch(self.L / "Vault" / "luna.db", b"d" * 5000)
+        self.touch(self.L / ".env", b"PASSWORT=x")
+        first = self.run_sync(preview=True)
+        self.assertEqual(first["status"], "vorschau")
+        self.assertIn("Erster Abgleich", first["notbremse"])
+        self.assertEqual(tree(self.Rdir), {}, "vor der Bestätigung nichts übertragen")
+        plan = first["plan"]
+        self.assertEqual({t for t, _n, _b in plan.preview}, {"docs", "Vault"})
+        self.assertTrue(any("Datenbanken" in w for w in plan.warnings), plan.warnings)
+        self.assertFalse(any("Geheimnisse" in w for w in plan.warnings), ".env ist ausgeschlossen")
+        res = self.run_sync(preview=True, allow=True)
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertNotIn(".env", tree(self.Rdir))
+        self.touch(self.L / "docs" / "b.md", b"b")
+        self.assertEqual(self.run_sync(preview=True)["status"], "synchron", "bestätigt: normaler Lauf ohne Vorschau")
+        # Gruppe „Geheimnisse“ abgewählt → Ausnahmen geändert → erst Vorschau, mit Warnung
+        groups = [g for g in __import__("vanguard_commander.sync.excludes", fromlist=["x"]).default_group_ids()
+                  if g != "secrets"]
+        res = self.run_sync(preview=True, groups=groups)
+        self.assertEqual(res["status"], "vorschau")
+        self.assertIn("Ausnahmen geändert", res["notbremse"])
+        self.assertTrue(any("Geheimnisse" in w for w in res["plan"].warnings), res["plan"].warnings)
+        self.assertNotIn(".env", tree(self.Rdir))
+
+    def test_repeat_guard(self):
+        self.touch(self.L / "live.db", b"0")
+        self.touch(self.L / "ruhig.md", b"r")
+        for i in range(1, 5):                               # 4 Übertragungen sind erlaubt, die 5. nicht
+            self.touch(self.L / "live.db", str(i).encode() * 10, time.time() + i * 10)
+            res = self.run_sync(repeat_max=4)
+            self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.touch(self.L / "live.db", b"neu" * 10, time.time() + 100)
+        res = self.run_sync(repeat_max=4)
+        self.assertEqual(res["status"], "wiederholt")
+        self.assertIn("live.db", res["notbremse"])
+        self.assertNotEqual((self.Rdir / "live.db").read_bytes(), b"neu" * 10, "angehalten = nicht übertragen")
+        self.db.put_list("repeat_ok", ["live.db"])          # „Datei ist gewollt live“
+        res = self.run_sync(repeat_max=4)
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual((self.Rdir / "live.db").read_bytes(), b"neu" * 10)
+
+    def test_trash_size_limit_and_large_files(self):
+        kb600 = 600 * 1024
+        self.touch(self.L / "a.bin", b"1" * kb600)
+        self.touch(self.L / "gross.bin", b"g" * (2 * MB))
+        self.run_sync()
+        self.touch(self.L / "a.bin", b"2" * kb600, time.time() + 10)
+        res = self.run_sync(trash_max_mb=1)
+        self.assertEqual(trash(self.Rdir), {"a.bin": b"1" * kb600})
+        time.sleep(1.1)                                     # neuer Papierkorb-Eintrag (Sekunden im Namen)
+        self.touch(self.L / "a.bin", b"3" * kb600, time.time() + 20)
+        res = self.run_sync(trash_max_mb=1)
+        self.assertEqual(trash(self.Rdir), {"a.bin": b"2" * kb600}, "ältester Eintrag muss raus")
+        self.assertEqual(res["papierkorb_aufgeräumt"], 1)
+        self.assertTrue(0 < res["papierkorb_bytes"] <= MB, res["papierkorb_bytes"])
+        log = self.db.run_log(res["run_id"])
+        self.assertTrue(any(e["action"] == "papierkorb" and "Größengrenze" in e["detail"] for e in log), log)
+        # Dateien über trash_skip_mb: nicht in den Papierkorb, nur protokolliert
+        self.touch(self.L / "gross.bin", b"h" * (2 * MB), time.time() + 30)
+        res = self.run_sync(trash_max_mb=0, trash_skip_mb=1)
+        self.assertNotIn("gross.bin", trash(self.Rdir))
+        self.assertTrue(any("nicht in den Papierkorb" in e["detail"] for e in self.db.run_log(res["run_id"])))
+
+    def test_excluded_later_stays_or_goes_to_target_trash(self):
+        for rel in ("a.md", "logs/x.log", "logs/y.log", "tmp/z.txt"):
+            self.touch(self.L / rel, b"1")
+        self.run_sync(direction="up")
+        self.touch(self.Rdir / "logs" / "y.log", b"am ziel geaendert", time.time() + 50)
+        # „liegen lassen“ (Standard): tmp/ ausgeschlossen, am Ziel bleibt alles
+        res = self.run_sync(direction="up", excludes=["tmp/"])
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertTrue((self.Rdir / "tmp" / "z.txt").exists())
+        # „am Ziel in den Papierkorb“: nur was der Sync dorthin gebracht hat und dort unverändert ist
+        self.db.put("trash_excluded", "1")
+        res = self.run_sync(direction="up", excludes=["tmp/", "logs/"])
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertFalse((self.Rdir / "logs" / "x.log").exists())
+        self.assertEqual(trash(self.Rdir).get("logs/x.log"), b"1")
+        self.assertEqual((self.Rdir / "logs" / "y.log").read_bytes(), b"am ziel geaendert", "am Ziel geändert → bleibt")
+        self.assertTrue((self.Rdir / "tmp" / "z.txt").exists(), "schon vorher ausgeschlossen → bleibt")
+        self.assertTrue((self.L / "logs" / "x.log").exists(), "an der Quelle wird nie etwas gelöscht")
+        self.assertEqual(self.db.get("trash_excluded"), "")
+
+    def test_profile_reports_mirror(self):
+        """Profil „Luna-Berichte“: nur Server → PC, Server gewinnt, keine Konfliktkopien, kein Papierkorb,
+        auf dem Server wird nichts angelegt oder gelöscht."""
+        kw = dict(direction="down", conflict="source", trash_days=0,
+                  excludes=["*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite3*", "*.zst", "*.tar*", "*.zip",
+                            "__pycache__/", "*.pyc", ".env", "*schluessel*", "* (Konflikt *"])
+        self.touch(self.Rdir / "report_1.md", b"r1")
+        self.touch(self.Rdir / "luna.db", b"db")
+        self.touch(self.Rdir / "backup.tar.zst", b"t")
+        self.touch(self.Rdir / "api_schluessel.txt", b"geheim")
+        self.touch(self.Rdir / "alt (Konflikt Helheim 2026-12-10 22-41).md", b"k")
+        self.touch(self.Rdir / ".env", b"PASSWORT=x")
+        before = sorted(p.name for p in self.Rdir.rglob("*"))
+        res = self.run_sync(**kw)
+        self.assertEqual(res["status"], "synchron", res.get("errors"))
+        self.assertEqual(sorted(tree(self.L)), ["report_1.md"])
+        # PC und Server ändern dieselbe Datei → Server gewinnt, keine Kopie, kein Papierkorb
+        self.touch(self.L / "report_1.md", b"am pc verkritzelt", time.time() + 5)
+        self.touch(self.Rdir / "report_1.md", b"r1 neu", time.time() + 10)
+        self.touch(self.L / "eigene_notiz.md", b"bleibt")
+        res = self.run_sync(**kw)
+        self.assertEqual((res["konflikte"], res["herunterladen"]), (0, 1))
+        self.assertEqual((self.L / "report_1.md").read_bytes(), b"r1 neu")
+        self.assertEqual(trash(self.L), {})
+        # nur am PC geändert → wird wieder durch die Server-Fassung ersetzt
+        self.touch(self.L / "report_1.md", b"nochmal am pc", time.time() + 20)
+        self.run_sync(**kw)
+        self.assertEqual((self.L / "report_1.md").read_bytes(), b"r1 neu")
+        self.assertEqual((self.L / "eigene_notiz.md").read_bytes(), b"bleibt", "eigene Dateien am PC bleiben")
+        # auf dem Server wurde nichts angelegt, geändert oder gelöscht
+        self.assertEqual(sorted(p.name for p in self.Rdir.rglob("*")), before)
+        self.assertFalse((self.Rdir / ".vanguard-sync").exists())
+        # Server löscht einen Bericht → am PC weg (Papierkorb aus)
+        (self.Rdir / "report_1.md").unlink()
+        res = self.run_sync(**kw)
+        self.assertFalse((self.L / "report_1.md").exists())
+
+    def test_profile_inbox(self):
+        """Profil „Luna-Eingang“: nur PC → Server, nie löschen; was der Server abholt, wird nicht erneut geschickt."""
+        kw = dict(direction="up", propagate_deletes=False, resend_missing=False)
+        self.touch(self.L / "auftrag_1.md", b"a1")
+        self.touch(self.L / "bogen_2.csv", b"b2")
+        self.run_sync(**kw)
+        self.assertEqual(sorted(tree(self.Rdir)), ["auftrag_1.md", "bogen_2.csv"])
+        (self.Rdir / "auftrag_1.md").unlink()          # Claude Code hat den Auftrag übernommen
+        res = self.run_sync(**kw)
+        self.assertEqual(res["hochladen"], 0, "abgeholte Datei nicht erneut schicken")
+        self.assertFalse((self.Rdir / "auftrag_1.md").exists())
+        self.touch(self.L / "auftrag_1.md", b"a1 korrigiert", time.time() + 10)
+        res = self.run_sync(**kw)
+        self.assertEqual(res["hochladen"], 1, "geänderte Datei wird wieder geschickt")
+        (self.L / "bogen_2.csv").unlink()              # am PC gelöscht → am Server bleibt sie
+        self.run_sync(**kw)
+        self.assertTrue((self.Rdir / "bogen_2.csv").exists())
+        self.assertFalse((self.L / ".vanguard-sync").exists(), "am PC wird nichts angelegt")
+
+    def test_initial_must_match_direction(self):
+        self.touch(self.L / "nur_pc.md", b"x")
+        self.touch(self.Rdir / "server.md", b"s")
+        res = self.run_sync(direction="down", initial="local")
+        self.assertFalse((self.Rdir / "nur_pc.md").exists(), "„nur herunterladen“ lädt nie hoch")
+        self.assertTrue((self.L / "server.md").exists())
+
     def test_one_way_backup_never_deletes(self):
         self.touch(self.L / "a.md", b"a")
         self.run_sync(direction="up", propagate_deletes=False)
@@ -369,7 +548,7 @@ class Base:
         for i in range(n):
             self.touch(self.L / f"d{i % 50}" / f"f{i}.txt", f"datei {i}".encode())
         first = self.run_sync(first_max_files=n // 2)
-        self.assertEqual(first["status"], "notbremse", "erster Abgleich mit so vielen Dateien muss erst fragen")
+        self.assertEqual(first["status"], "vorschau", "erster Abgleich mit so vielen Dateien muss erst fragen")
         self.assertIn("Erster Abgleich", first["notbremse"])
         self.assertEqual(tree(self.Rdir), {}, "vor der Bestätigung darf nichts übertragen sein")
         t0 = time.monotonic()

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS log (
     run_id INTEGER, ts REAL, action TEXT, rel TEXT, detail TEXT, sha TEXT, ok INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS log_ts ON log (ts);
 """
 
 
@@ -68,6 +69,16 @@ class StateDB:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
         self.db.commit()
 
+    def get_list(self, key: str) -> list[str]:
+        try:
+            val = json.loads(self.get(key, "[]"))
+            return [str(x) for x in val] if isinstance(val, list) else []
+        except ValueError:
+            return []
+
+    def put_list(self, key: str, values) -> None:
+        self.put(key, json.dumps(sorted(set(values)), ensure_ascii=False))
+
     # --- Protokoll ------------------------------------------------------------------------------
     def start_run(self) -> int:
         cur = self.db.execute("INSERT INTO runs (started, status) VALUES (?, 'läuft')", (time.time(),))
@@ -82,6 +93,13 @@ class StateDB:
     def log(self, run_id: int, action: str, rel: str, detail: str = "", sha: str = "", ok: bool = True) -> None:
         self.db.execute("INSERT INTO log VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (run_id, time.time(), action, rel, detail, sha, 1 if ok else 0))
+
+    def transfer_counts(self, since: float) -> dict[str, int]:
+        """Wie oft wurde jede Datei seit ``since`` erfolgreich übertragen? (Wiederholt-Wächter)"""
+        rows = self.db.execute(
+            "SELECT rel, COUNT(*) FROM log WHERE ts >= ? AND ok = 1 AND "
+            "(detail LIKE 'hochgeladen%' OR detail LIKE 'heruntergeladen%') GROUP BY rel", (since,)).fetchall()
+        return {r[0]: int(r[1]) for r in rows}
 
     def commit(self) -> None:
         self.db.commit()

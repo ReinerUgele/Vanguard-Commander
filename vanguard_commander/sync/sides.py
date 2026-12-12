@@ -13,7 +13,6 @@ Gemeinsame Regeln beider Seiten:
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import os
 import posixpath
@@ -25,13 +24,13 @@ import time
 from pathlib import Path
 
 from .. import protocol
+from .excludes import Rules, excluded  # noqa: F401 – excluded: für ältere Aufrufer
 
 SYNC_DIR = ".vanguard-sync"
-DEFAULT_EXCLUDES = [".git/", "__pycache__/", "*.lock", "*.tmp", "*.partial", "~$*", "Thumbs.db", ".DS_Store",
-                    f"{SYNC_DIR}/", "*.vanguard-part", ".*.vcpart-*", "*-wal", "*-shm", "*-journal"]
 # Arbeitsdateien offener Datenbanken (SQLite): solange eine davon da ist, ist die Datenbank in Benutzung.
-# Sie werden nie übertragen, und die Datenbank selbst wird in dieser Zeit nicht angefasst (siehe busy).
+# Sie werden nie übertragen (feste Gruppe), und die Datenbank selbst wird in dieser Zeit nicht angefasst (busy).
 BUSY_SUFFIXES = ("-wal", "-shm", "-journal")
+GITIGNORE_MAX = 256 * 1024
 
 
 def busy_of(rel: str) -> str | None:
@@ -40,32 +39,11 @@ def busy_of(rel: str) -> str | None:
         if rel.endswith(suf) and len(rel) > len(suf):
             return rel[: -len(suf)]
     return None
+
+
 _DATE_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def excluded(rel: str, patterns: list[str]) -> bool:
-    """Muster wie in .gitignore, ohne Groß-/Kleinschreibung:
-    ``name/`` = Ordner dieses Namens (überall), ``a/b/`` = genau dieser Ordner ab der Wurzel,
-    ``name`` / ``*.tmp`` = Datei oder Ordner dieses Namens (überall), ``Vault/*.db`` = Pfad ab der Wurzel."""
-    low = rel.lower()
-    parts = low.split("/")
-    for raw in patterns:
-        pat = raw.strip().lower().replace("\\", "/")
-        if not pat:
-            continue
-        if pat.endswith("/"):
-            body = pat[:-1].strip("/")
-            if "/" in body:
-                if low.startswith(body + "/") or fnmatch.fnmatchcase(low, body + "/*"):
-                    return True
-            elif any(fnmatch.fnmatchcase(p, body) for p in parts[:-1]):
-                return True
-        elif "/" in pat:
-            if fnmatch.fnmatchcase(low, pat.lstrip("/")):
-                return True
-        elif any(fnmatch.fnmatchcase(p, pat) for p in parts):
-            return True                 # wie .gitignore: ohne / trifft der Name Dateien UND Ordner überall
-    return False
+_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}/[0-9-]+$")
+ONLY_SYNC_DIR = Rules([f"{SYNC_DIR}/"])          # für den Ordnerbaum: alles außer den eigenen Arbeitsdateien
 
 
 def tmp_name(rel: str, sha: str) -> str:
@@ -112,8 +90,46 @@ class Side:
     label = ""
     busy: set = set()          # Datenbanken, die gerade geöffnet sind (nach list() gefüllt)
 
-    def list(self, excludes: list[str]) -> dict[str, tuple[int, float]]:
+    def list(self, rules) -> dict[str, tuple[int, float]]:
         raise NotImplementedError
+
+    def scan_all(self) -> dict[str, tuple[int, float]]:
+        """Alles außer .vanguard-sync – für Ordnerbaum und Vorschau."""
+        return self.list(ONLY_SYNC_DIR)
+
+    # --- Sync-Papierkorb ---------------------------------------------------------------------
+    def trash_entries(self) -> list[tuple[str, int]]:
+        """Einträge des Papierkorbs, älteste zuerst: ('2026-12-12/10-05-00', Bytes)."""
+        raise NotImplementedError
+
+    def remove_trash_entry(self, stamp: str) -> None:
+        raise NotImplementedError
+
+    def purge_trash(self, days: int, max_bytes: int = 0, keep: str = "") -> tuple[list[tuple[str, int, str]], int]:
+        """Räumt den Papierkorb auf: älter als ``days`` Tage, dann – solange er größer als ``max_bytes`` ist – die
+        ältesten Einträge zuerst. ``keep`` (der Eintrag des laufenden Abgleichs) bleibt immer stehen.
+        Rückgabe: entfernte Einträge (stamp, Bytes, Grund) und die Größe danach."""
+        entries = self.trash_entries()
+        removed: list[tuple[str, int, str]] = []
+        limit = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400)) if days > 0 else ""
+        rest = []
+        for st, size in entries:
+            if limit and st[:10] < limit and st != keep:
+                removed.append((st, size, f"älter als {days} Tag(e)"))
+            else:
+                rest.append((st, size))
+        total = sum(sz for _s, sz in rest)
+        if max_bytes > 0:
+            for st, size in list(rest):
+                if total <= max_bytes:
+                    break
+                if st == keep:
+                    continue
+                removed.append((st, size, "Papierkorb über der Größengrenze – ältester Eintrag zuerst"))
+                total -= size
+        for st, _size, _why in removed:
+            self.remove_trash_entry(st)
+        return removed, total
 
 
 # ============================================================================ lokal
@@ -133,25 +149,35 @@ class LocalSide(Side):
     def tmp_dir(self) -> Path:
         return self.root / SYNC_DIR / "tmp"
 
-    def ensure_root(self) -> None:
+    def ensure_root(self, create: bool = True) -> None:
+        if not create:
+            if not self.root.is_dir():
+                raise FileNotFoundError(f"Ordner {self.root} gibt es nicht")
+            return
         self.root.mkdir(parents=True, exist_ok=True)
         meta = self.root / SYNC_DIR
         if not meta.exists():
             meta.mkdir()
             _hide_on_windows(meta)
 
-    def list(self, excludes: list[str]) -> dict[str, tuple[int, float]]:
+    def list(self, rules) -> dict[str, tuple[int, float]]:
+        rules = Rules.of(rules)
         out: dict[str, tuple[int, float]] = {}
         self.busy: set[str] = set()
         root = str(self.root)
         for cur, dirs, files in os.walk(root, followlinks=False):
             rel_dir = os.path.relpath(cur, root).replace(os.sep, "/")
             rel_dir = "" if rel_dir == "." else rel_dir
+            low_files = {f.lower() for f in files}
             keep = []
             for d in dirs:
                 rd = f"{rel_dir}/{d}" if rel_dir else d
-                if os.path.islink(os.path.join(cur, d)) or excluded(rd + "/x", excludes):
+                full = os.path.join(cur, d)
+                if os.path.islink(full) or rules.excluded(rd, is_dir=True):
                     continue
+                if rules.markers and rules.marker_for(d, lambda x, f=full: os.path.exists(os.path.join(f, x)),
+                                                      lambda x: x.lower() in low_files):
+                    continue                   # nach Inhalt erkannt: Python-Umgebung, Cache-Ordner …
                 keep.append(d)
             dirs[:] = keep
             for f in files:
@@ -159,7 +185,7 @@ class LocalSide(Side):
                 rel = f"{rel_dir}/{f}" if rel_dir else f
                 if (db := busy_of(rel)) is not None:
                     self.busy.add(db)
-                if excluded(rel, excludes):
+                if rules.excluded(rel):
                     continue
                 try:
                     st = os.lstat(full)
@@ -169,6 +195,23 @@ class LocalSide(Side):
                     continue
                 out[rel] = (st.st_size, st.st_mtime)
         return out
+
+    def restat(self, rels: list[str]) -> dict[str, tuple[int, float]]:
+        out = {}
+        for rel in rels:
+            try:
+                st = os.lstat(self.abs(rel))
+                out[rel] = (st.st_size, st.st_mtime)
+            except OSError:
+                pass
+        return out
+
+    def read_text(self, rel: str, limit: int = GITIGNORE_MAX) -> str | None:
+        try:
+            with open(self.abs(rel), "rb") as fh:
+                return fh.read(limit).decode("utf-8", "replace")
+        except OSError:
+            return None
 
     def sha(self, rels: list[str], cancelled=lambda: False) -> dict[str, str]:
         out = {}
@@ -207,7 +250,7 @@ class LocalSide(Side):
                 if it.get("mtime"):
                     os.utime(tmp, (float(it["mtime"]), float(it["mtime"])))
                 if target.exists() or target.is_symlink():
-                    self._to_trash(rel, stamp)
+                    self._to_trash(rel, "" if it.get("no_trash") else stamp)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(tmp, target)
                 res[rel] = ""
@@ -216,15 +259,18 @@ class LocalSide(Side):
         return res
 
     def _to_trash(self, rel: str, stamp: str) -> None:
+        if not stamp:                                # Papierkorb aus: endgültig
+            os.remove(self.abs(rel))
+            return
         dst = self.root / SYNC_DIR / "papierkorb" / Path(*stamp.split("/")) / Path(*rel.split("/"))
         dst.parent.mkdir(parents=True, exist_ok=True)
         os.replace(self.abs(rel), dst)
 
-    def trash(self, rels: list[str], stamp: str) -> dict[str, str]:
+    def trash(self, rels: list[str], stamp: str, no_trash=()) -> dict[str, str]:
         res = {}
         for rel in rels:
             try:
-                self._to_trash(rel, stamp)
+                self._to_trash(rel, "" if rel in no_trash else stamp)
                 res[rel] = ""
             except OSError as exc:
                 res[rel] = str(exc)
@@ -236,17 +282,44 @@ class LocalSide(Side):
             raise FileExistsError(f"{new_rel} existiert schon")
         os.rename(self.abs(rel), dst)
 
-    def purge_trash(self, days: int) -> int:
-        base = self.root / SYNC_DIR / "papierkorb"
-        if days <= 0 or not base.is_dir():
-            return 0
-        limit = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
-        n = 0
-        for d in base.iterdir():
-            if d.is_dir() and _DATE_DIR.match(d.name) and d.name < limit:
-                shutil.rmtree(d, ignore_errors=True)
-                n += 1
-        return n
+    @property
+    def trash_dir(self) -> Path:
+        return self.root / SYNC_DIR / "papierkorb"
+
+    def trash_entries(self) -> list[tuple[str, int]]:
+        base = self.trash_dir
+        out: list[tuple[str, int]] = []
+        if not base.is_dir():
+            return out
+        for d in sorted(base.iterdir()):
+            if not (d.is_dir() and _DATE_DIR.match(d.name)):
+                continue
+            subs = sorted(x for x in d.iterdir() if x.is_dir())
+            if not subs:
+                out.append((d.name + "/", 0))          # leerer Datumsordner
+            for x in subs:
+                out.append((f"{d.name}/{x.name}", _du(x)))
+        return out
+
+    def remove_trash_entry(self, stamp: str) -> None:
+        target = self.trash_dir / Path(*stamp.strip("/").split("/"))
+        shutil.rmtree(target, ignore_errors=True)
+        if target.parent != self.trash_dir:
+            try:
+                target.parent.rmdir()                   # Datumsordner, falls jetzt leer
+            except OSError:
+                pass
+
+
+def _du(path: Path) -> int:
+    total = 0
+    for cur, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(cur, f)).st_size
+            except OSError:
+                pass
+    return total
 
 
 # ============================================================================ Server
@@ -267,25 +340,42 @@ class RemoteSide(Side):
     def tmp_dir(self) -> str:
         return posixpath.join(self.root, SYNC_DIR, "tmp")
 
-    def ensure_root(self) -> None:
-        self.backend.mkdir(self.root)
+    def ensure_root(self, create: bool = True) -> None:
+        if create:
+            self.backend.mkdir(self.root)
+        else:                                         # nur lesen: nichts anlegen, nur prüfen
+            self.backend.list_dir(self.root, quiet=True)
 
     def _sh(self, script: str, timeout: int = 600) -> str:
         res = self.backend.exec(script, timeout=timeout, quiet=True)
         return res.out
 
-    def list(self, excludes: list[str]) -> dict[str, tuple[int, float]]:
+    def list(self, rules) -> dict[str, tuple[int, float]]:
+        rules = Rules.of(rules)
         files, _dirs = self.backend.scan(self.root)
         cut = len(self.root.rstrip("/")) + 1
-        out = {}
+        raw = {}
         self.busy = set()
         for f in files:
             rel = f["full"][cut:]
-            if rel and (db := busy_of(rel)) is not None:
+            if not rel:
+                continue
+            if (db := busy_of(rel)) is not None:
                 self.busy.add(db)
-            if rel and not excluded(rel, excludes):
-                out[rel] = (int(f.get("size", 0)), float(f.get("mtime") or 0))
-        return out
+            raw[rel] = (int(f.get("size", 0)), float(f.get("mtime") or 0))
+        return rules.apply(raw)              # Muster und Erkennung nach Inhalt (aus derselben Liste)
+
+    def restat(self, rels: list[str]) -> dict[str, tuple[int, float]]:
+        busy = self.busy
+        allf = self.scan_all()                 # eine Auflistung; der Stand „geöffneter Datenbanken“ bleibt
+        self.busy = busy
+        return {r: allf[r] for r in rels if r in allf}
+
+    def read_text(self, rel: str, limit: int = GITIGNORE_MAX) -> str | None:
+        try:
+            return self.backend.pull_bytes(self.abs(rel), limit).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return None
 
     @staticmethod
     def _parse_sums(text: str) -> dict[str, str]:
@@ -356,7 +446,7 @@ class RemoteSide(Side):
             return {}
         self.backend.mkdir(self.tmp_dir)
         work = [{"rel": it["rel"], "label": it["rel"], "size": os.path.getsize(it["src"]), "src": Path(it["src"]),
-                 "sha": it["sha"], "mtime": it.get("mtime"),
+                 "sha": it["sha"], "mtime": it.get("mtime"), "no_trash": bool(it.get("no_trash")),
                  "tmp": posixpath.join(self.tmp_dir, tmp_name(it["rel"], it["sha"]))} for it in items]
 
         def one(w, on_bytes, cancelled):
@@ -382,9 +472,10 @@ class RemoteSide(Side):
                 target = self.abs(w["rel"])
                 trash = posixpath.join(self.root, SYNC_DIR, "papierkorb", stamp, w["rel"])
                 q = shlex.quote
+                keep = (f"{{ mkdir -p {q(posixpath.dirname(trash))} && mv -f -- {q(target)} {q(trash)}; }}"
+                        if stamp and not w["no_trash"] else f"rm -f -- {q(target)}")
                 lines.append(
-                    f"if {{ [ ! -e {q(target)} ] && [ ! -L {q(target)} ] || "
-                    f"{{ mkdir -p {q(posixpath.dirname(trash))} && mv -f -- {q(target)} {q(trash)}; }}; }} && "
+                    f"if {{ [ ! -e {q(target)} ] && [ ! -L {q(target)} ] || {keep}; }} && "
                     f"mkdir -p {q(posixpath.dirname(target))} && mv -f -- {q(w['tmp'])} {q(target)}; "
                     f"then echo 'VCOK {n}'; else echo 'VCERR {n}'; fi")
             out = self._sh("\n".join(lines))
@@ -394,7 +485,7 @@ class RemoteSide(Side):
                     res[w["rel"]] = "Umbenennen an den Zielort fehlgeschlagen"
         return res
 
-    def trash(self, rels: list[str], stamp: str) -> dict[str, str]:
+    def trash(self, rels: list[str], stamp: str, no_trash=()) -> dict[str, str]:
         res = {}
         for i in range(0, len(rels), self.CHUNK):
             chunk = rels[i:i + self.CHUNK]
@@ -406,8 +497,9 @@ class RemoteSide(Side):
                     continue
                 dst = posixpath.join(self.root, SYNC_DIR, "papierkorb", stamp, rel)
                 q = shlex.quote
-                lines.append(f"if mkdir -p {q(posixpath.dirname(dst))} && mv -f -- {q(src)} {q(dst)}; "
-                             f"then echo 'VCOK {n}'; else echo 'VCERR {n}'; fi")
+                cmd = f"mkdir -p {q(posixpath.dirname(dst))} && mv -f -- {q(src)} {q(dst)}" \
+                    if stamp and rel not in no_trash else f"rm -f -- {q(src)}"
+                lines.append(f"if {cmd}; then echo 'VCOK {n}'; else echo 'VCERR {n}'; fi")
             out = self._sh("\n".join(lines)) if lines else ""
             good = {int(m) for m in re.findall(r"^VCOK (\d+)$", out, re.M)}
             for n, rel in enumerate(chunk):
@@ -421,17 +513,35 @@ class RemoteSide(Side):
         if "VCOK" not in out:
             raise OSError(f"Umbenennen von {rel} fehlgeschlagen")
 
-    def purge_trash(self, days: int) -> int:
-        base = posixpath.join(self.root, SYNC_DIR, "papierkorb")
-        if days <= 0:
-            return 0
-        try:
-            entries = self.backend.list_dir(base, quiet=True)
-        except Exception:  # noqa: BLE001 – noch kein Papierkorb
-            return 0
-        limit = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
-        old = [posixpath.join(base, e["name"]) for e in entries
-               if e.get("dir") and _DATE_DIR.match(e["name"]) and e["name"] < limit]
-        if old:
-            self.backend.delete(old)
-        return len(old)
+    @property
+    def trash_dir(self) -> str:
+        return posixpath.join(self.root, SYNC_DIR, "papierkorb")
+
+    def trash_entries(self) -> list[tuple[str, int]]:
+        q = shlex.quote(self.trash_dir)
+        # BusyBox-tauglich: du -sk je Eintrag <Datum>/<Uhrzeit>/
+        out = self._sh(f"if [ -d {q} ]; then cd {q} && for d in */*/; do [ -d \"$d\" ] && du -sk \"$d\"; done; "
+                       f"for d in */; do [ -d \"$d\" ] && echo \"DIR $d\"; done; fi; true", 300)
+        sizes: dict[str, int] = {}
+        dates: set[str] = set()
+        for line in out.splitlines():
+            if line.startswith("DIR "):
+                dates.add(line[4:].strip().rstrip("/"))
+                continue
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                stamp = parts[1].strip().rstrip("/")
+                if _STAMP.match(stamp):
+                    sizes[stamp] = int(parts[0]) * 1024
+        entries = sorted(sizes.items())
+        used = {st[:10] for st in sizes}
+        entries += [(d + "/", 0) for d in sorted(dates) if _DATE_DIR.match(d) and d not in used]
+        return sorted(entries)
+
+    def remove_trash_entry(self, stamp: str) -> None:
+        stamp = stamp.strip("/")
+        if not (_STAMP.match(stamp) or _DATE_DIR.match(stamp)):
+            return
+        target = posixpath.join(self.trash_dir, stamp)
+        date_dir = posixpath.join(self.trash_dir, stamp[:10])
+        self._sh(f"rm -rf -- {shlex.quote(target)}; rmdir -- {shlex.quote(date_dir)} 2>/dev/null; true", 600)
