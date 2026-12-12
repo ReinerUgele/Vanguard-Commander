@@ -2,15 +2,40 @@
 
 ## 6.4.0 Beta 2
 
-* New: **conflicts in two-way pairs** – choose per pair: **ask** (default for new pairs), server wins, PC wins, or
-  keep both (conflict copy). "Ask" shows a decision dialog with size and date of both versions; the newer one is
-  marked (★) and preselected, choosing the older one shows a warning. The version not chosen is **never deleted**: it
-  goes to the sync recycle bin of its side (even if the bin is off). **Undo**: "⚠️ Konflikte → Entschieden →
-  Rückgängig" brings it back, the next run transfers it to the other side. Until you decide, both versions stay
-  unchanged; the same question is not repeated every 5 minutes
-* Change: **search results open in their own window** (name, folder, size, date) with "Im Ordner anzeigen"
-  (double-click), "Öffnen" and "Pfad kopieren". The file list stays where it is – typing or clearing the filter field
-  (✕ / Esc) only filters the current folder and never changes the folder
+### New in Beta 2
+- **Conflicts in two-way sync pairs:** per pair choose **ask** (default for new pairs), server wins, PC wins, or keep both. "Ask" opens a decision dialog with size and date of both versions – the newer one is marked (★) and preselected, choosing the older one shows a warning
+- **Undo for conflict decisions:** the version not chosen is never deleted – it goes to the sync recycle bin of its side (even if the bin is off). "⚠️ Konflikte → Entschieden → Rückgängig" brings it back; the next run transfers it to the other side
+- **Search results in their own window** (name, folder, size, date) with "Im Ordner anzeigen" (double-click), "Öffnen" and "Pfad kopieren". The file list stays where it is – typing or clearing the filter field only filters the current folder and never changes the folder
+
+### New: Folder synchronisation (tab "🔁 Sync")
+- Keep any folder on the PC in sync with any folder on a server (mini PC, vServer, NAS). Create pairs in the tab or by right-click in the file tab ("Ordner synchronisieren mit …" / "Diese beiden Ordner synchron halten")
+- Per pair: direction (both ways / only up / only down), transfer deletions or "never delete", schedule (every X minutes – default 5 / on change / manual), pause that survives restarts
+- **First sync with an original:** "Server is the original", "PC is the original" or "Merge" – the other side is aligned, with a preview first
+- **One direction:** "source wins" (exact mirror) or keep conflict copies; **inbox mode** (files picked up at the target are not sent again). The source side is never written to
+- **Folder tree with checkboxes:** the source folder with size and file count per folder; databases, caches, environments and secrets are marked. Unchecked = not synced
+- **Default exclusions in groups:** OS leftovers (Windows/macOS/Linux), version control, Python, Node/web, caches, editor leftovers and **secrets** (`.env`, keys …) are excluded by default; databases, build output and editor settings can be switched on. Detection by content (`pyvenv.cfg`, `CACHEDIR.TAG`, `target/` next to `Cargo.toml`). Patterns from the source's `.gitignore` are used. Groups are defined in `sync/default_excludes.json`
+- **Preview** before the first sync and after every change of the exclusions: files and size per folder, warnings for databases, secrets, live files and large amounts – nothing is transferred before confirmation
+- Exclusions changed later: files already at the target can stay (default) or go to the target's sync recycle bin – never deleted at the source
+
+### Sync safety
+- SHA-256 per file, three-way comparison, write under a temporary name, verify on the target, then rename – never a half or wrong file
+- Sync recycle bin (off / 1 / 7 / 30 days) with a **size limit** (default 2 GB per side, oldest entries first); optionally large files are only logged
+- **Emergency brake** (more than 50 files or 20 % to delete/overwrite) and **repeat guard** (same file transferred more than 10× per hour → pause and ask)
+- **Open databases are never touched** (`-wal`, `-shm`, `-journal` next to them)
+- **Pairs must not overlap** (same folder or parent/subfolder, on the PC or on the same server)
+- Run log with checksums; works with the daemon and over plain SSH (NAS/BusyBox)
+
+### Also new
+- **Automatic refresh** in the file tab – local changes at once, server within 5 s; selection and scroll position stay ("Auto" button)
+- Local folders the recycle bin refuses can be deleted for good (with confirmation, cancellable)
+
+### Fixes
+- Copy on the server (Ctrl+C → Ctrl+V) could rarely end with "return code -15" (daemon 5.2.1)
+- A file that vanished on the other side during a sync was sent back as "new" on the next run
+- Unreadable files (locked, no permission) are skipped instead of breaking the sync run; cancelling while reading changes nothing
+- Names impossible on this PC (Windows: `: ? * < > | "`, CON/NUL …, trailing dot; names differing only in case) are skipped instead of failing every run
+- Long paths (> 260 characters) work on Windows; only the top folder of a pair is watched (folders stay renamable in Explorer)
+- Exclusions without "/" (e.g. `_archiv`) now also match folders, like `.gitignore`; `*.lock` is no longer excluded by default
 
 ## 6.4.0 Beta 1
 
