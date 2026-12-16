@@ -37,6 +37,11 @@ def setup() -> Path:
     root.setLevel(logging.INFO)
     logging.getLogger("paramiko").setLevel(logging.WARNING)   # nur Auffälliges, nicht jedes Paket
     _LOG.info("Vanguard Commander %s gestartet (Python %s, %s)", VERSION, sys.version.split()[0], sys.platform)
+    try:
+        from .sync import core
+        _LOG.info("Sync-Kern: %s%s", core.name(), "" if core.rust() else f" ({core.why_python()})")
+    except Exception as exc:  # noqa: BLE001 – das Protokoll darf den Start nie verhindern
+        _LOG.warning("Sync-Kern nicht ladbar: %s", exc)
     return path
 
 

@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from .. import protocol
+from . import core
 from .excludes import Rules, excluded  # noqa: F401 – excluded: für ältere Aufrufer
 
 SYNC_DIR = ".vanguard-sync"
@@ -162,6 +163,10 @@ class LocalSide(Side):
 
     def list(self, rules) -> dict[str, tuple[int, float]]:
         rules = Rules.of(rules)
+        got = core.list_local(self.root, rules)            # Rust-Kern (sonst unten die Python-Fassung)
+        if got is not None:
+            out, self.busy = got
+            return out
         out: dict[str, tuple[int, float]] = {}
         self.busy: set[str] = set()
         root = str(self.root)
@@ -214,6 +219,9 @@ class LocalSide(Side):
             return None
 
     def sha(self, rels: list[str], cancelled=lambda: False) -> dict[str, str]:
+        got = core.sha256_files(self.root, rels, cancelled)     # Rust-Kern: parallel
+        if got is not None:
+            return got
         out = {}
         for rel in rels:
             if cancelled():

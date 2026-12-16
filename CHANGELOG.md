@@ -1,5 +1,18 @@
 # Changelog
 
+## 6.5.0 Beta 1
+
+### New: sync core in Rust
+- What decides whether a sync is right or wrong now runs in **Rust** (`rust/vanguard_sync_core`, PyO3): exclusions incl. detection by content, listing the PC side, **SHA-256 (in parallel)** and the per-file decision with all safety rules (unreadable files, names impossible on this PC, open databases, conflict modes, first sync with an original, one-way rules). Python only moves the data (SSH, daemon, recycle bin, log)
+- **Same results guaranteed:** differential tests compare Rust and Python on more than 200,000 pattern checks, 1,500 random sync situations with every setting and real folder listings (links, database work files, environments). The whole sync test suite runs with both cores
+- The Python version stays as a **fallback** – if the Rust core is missing, nothing changes except speed. `VANGUARD_SYNC_CORE=python` forces it
+- The sync tab shows which core is working ("⚙️ Sync-Kern: Rust 0.1.0"); every run records it in its log
+- The Rust crate also works without Python (`--no-default-features`) – the planned base for Nemeton's sync
+
+### Build
+- `build_windows.bat`, `build_linux.sh` and `build_macos.sh` compile the Rust core automatically when Rust is installed (rustup.rs; on Windows plus the Visual Studio Build Tools) and print which core is used
+- GitHub Actions installs Rust, runs `cargo test`, builds the core for every platform and stops if it would be missing from the build
+
 ## 6.4.0 Beta 2
 
 ### New in Beta 2

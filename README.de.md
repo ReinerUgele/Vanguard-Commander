@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.4.0 Beta 2
+# Vanguard Commander 6.5.0 Beta 1
 
 Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Docker und Compose, Firewall, Live-Logs,
 Server-Status, mehrere SSH-Terminals.
@@ -22,6 +22,10 @@ trägt den Schlüssel in `~/.ssh/authorized_keys` ein und testet die Anmeldung. 
 ## Builds
 
 ### Erster Build (Beta)
+
+**Rust (für den Sync-Kern):** Ist Rust installiert ([rustup.rs](https://rustup.rs); unter Windows dazu die
+„Visual Studio Build Tools“ mit „Desktopentwicklung mit C++“), bauen die Skripte den Rust-Sync-Kern automatisch mit
+und zeigen „Sync-Kern: Rust …“. Ohne Rust läuft alles mit der Python-Fassung – gleiche Ergebnisse, nur langsamer.
 
 **Windows** – im Projektordner doppelklicken oder in der Eingabeaufforderung starten:
 ```
@@ -57,7 +61,9 @@ Die Versionsnummer steht nur in `vanguard_commander/__init__.py` (`VERSION`, `RE
 | macOS   | `build/build_macos.sh`           | `dist/VanguardCommander.app`     |
 | Linux   | `build/build_linux.sh`           | `dist/VanguardCommander`         |
 
-Jedes Skript legt eine eigene virtuelle Umgebung (`.venv-build`) an, führt die Tests aus und baut mit PyInstaller.
+Jedes Skript legt eine eigene virtuelle Umgebung (`.venv-build`) an, baut den Rust-Sync-Kern (falls Rust da ist),
+führt die Tests aus und baut mit PyInstaller. GitHub Actions baut den Rust-Kern für alle Systeme und bricht ab, wenn
+er im Build fehlen würde.
 Eine Windows-Exe kann nur unter Windows gebaut werden, eine Mac-App nur auf einem Mac.
 Wer nicht drei Rechner hat: GitHub baut alle drei über `.github/workflows/build.yml` (Actions → „Run workflow“).
 Das ist optional und setzt voraus, dass der Ordner in ein GitHub-Repository kommt.
@@ -171,6 +177,11 @@ einen beliebigen Ordner auf dem PC mit einem beliebigen Ordner auf einem Server 
   auch über eine eigene `sync_excludes.json` im Einstellungsordner.
 * Zwei Paare dürfen sich nicht überschneiden (gleicher Ordner oder Ober-/Unterordner, auf dem PC wie auf dem Server).
 * Ein Paar gleicht ab, solange der Commander mit dem Server des Paars verbunden ist.
+* **Rust-Sync-Kern:** Was über Richtig oder Falsch eines Abgleichs entscheidet – Ausnahmen samt Erkennung nach Inhalt,
+  Auflistung der PC-Seite, SHA-256 (parallel) und die Entscheidung je Datei mit allen Schutzregeln – läuft in Rust
+  (`rust/vanguard_sync_core`). Python bewegt nur die Daten (SSH, Daemon, Papierkorb, Protokoll). Fehlt der Rust-Kern,
+  springt dieselbe Logik in Python ein; Vergleichstests stellen sicher, dass beide in jedem Fall dasselbe liefern.
+  Welcher Kern arbeitet, steht oben im Sync-Reiter. `VANGUARD_SYNC_CORE=python` erzwingt die Python-Fassung.
 
 ## NAS-Geräte
 
@@ -296,12 +307,14 @@ Umschalt+Bild↑/↓ oder das Mausrad blättern zurück.
 python -m unittest discover -s tests -v
 ```
 
-Rund 190 Tests, u. a.: Daemon-Protokoll Ende-zu-Ende (Signaturen, Replay, Manipulation, Upload und Download mit
+Rund 210 Tests, u. a.: Vergleich Rust-Kern ↔ Python (über 200 000 Musterprüfungen, 1 500 zufällige
+Abgleich-Situationen mit allen Einstellungen, echte Ordnerlisten mit Verknüpfungen und Datenbank-Arbeitsdateien), Daemon-Protokoll Ende-zu-Ende (Signaturen, Replay, Manipulation, Upload und Download mit
 Prüfsumme, Rechte, Symlinks, Löschsperren, Live-Ausgabe mit Abbruch), Fortsetzen abgebrochener Übertragungen und
 Neuverbinden, Verschieben, Suche, Ordner-Sync (jeder Fall dreimal: PC ↔ PC, PC ↔ Server mit Daemon, PC ↔ Server
 über reines SSH – Konflikte, Papierkorb, Notbremse, Vorschau, Wiederholt-Wächter, Verbindungsabbruch), jede
 Ausnahme-Gruppe mit Treffern und Nicht-Treffern, Statusauswertung, Compose, Terminal-Rahmenzeichen, Tresor,
-Schlüssel, Profil-Migration. Unter Windows und macOS werden die Tests mit Daemon bzw. SSH-Server übersprungen,
+Schlüssel, Profil-Migration. Rust-Teil: `cargo test --manifest-path rust/vanguard_sync_core/Cargo.toml
+--no-default-features`. Unter Windows und macOS werden die Tests mit Daemon bzw. SSH-Server übersprungen,
 weil diese Seite nur auf Linux läuft.
 
 ## Bekannte Grenzen
@@ -332,13 +345,16 @@ vanguard_commander/
   search.py                   Suche in allen Unterordnern (lokal und Server, auch BusyBox)
   sync/                       Ordner-Sync ohne Qt: engine.py (Drei-Wege-Vergleich, Vorschau, Notbremse),
                               sides.py (PC- und Server-Seite, Papierkorb), state.py (SQLite je Paar),
-                              excludes.py + default_excludes.json (Ausnahme-Gruppen)
+                              excludes.py + default_excludes.json (Ausnahme-Gruppen),
+                              core.py (Rust-Kern oder Python-Rückfall), decide_py.py (Entscheidung in Python)
   presets.py                  Vorlagen für eigene Buttons
   serverinfo.py               Server-Status, Compose-Befehle und -Suche (ohne Qt, testbar)
   termfilter.py               Rahmen-/Linienzeichen fürs Terminal
   deploy.py                   Daemon automatisch per Docker bereitstellen
   server/vanguard_node_daemon.py   Server-Skript (nur Standardbibliothek)
   ui/                         Oberfläche (PyQt6, Terminal mit pyte)
+rust/vanguard_sync_core/      Sync-Kern in Rust (PyO3): Muster, Auflistung, SHA-256, Entscheidung –
+                              ohne Python-Anbindung auch als Rust-Bibliothek nutzbar
 tests/                        Unittests
 build/                        PyInstaller-Spec und Build-Skripte je System
 ```

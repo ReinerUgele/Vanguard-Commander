@@ -19,7 +19,7 @@ a = Analysis(
            (str(ROOT / "vanguard_commander" / "resources" / "vanguard.png"), "vanguard_commander/resources"),
            (str(ROOT / "vanguard_commander" / "sync" / "default_excludes.json"), "vanguard_commander/sync"),
            (str(ROOT / "LICENSE"), "."), (str(ROOT / "THIRD_PARTY_NOTICES.md"), ".")],
-    hiddenimports=["pyte", "bcrypt"],
+    hiddenimports=["pyte", "bcrypt", "vanguard_sync_core"],    # Rust-Sync-Kern (fehlt er, nimmt die App Python)
     excludes=["tkinter", "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets", "PyQt6.QtMultimedia",
               "PyQt6.QtQml", "PyQt6.QtQuick", "PyQt6.Qt3DCore"],
     noarchive=False,

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .. import paths
+from . import core
 
 # Im Quellcode neben dieser Datei, in der Exe über PyInstaller (build/vanguard_commander.spec → datas)
 GROUPS_FILE = paths.resource_path("vanguard_commander/sync/default_excludes.json")
@@ -93,9 +94,20 @@ class _Matcher:
         return False
 
 
+class _RustMatcher:
+    """Derselbe Vergleich im Rust-Kern."""
+
+    def __init__(self, rm):
+        self._rm = rm
+
+    def match(self, rel: str, is_dir: bool = False) -> bool:
+        return self._rm.is_match(rel, is_dir)
+
+
 @functools.lru_cache(maxsize=256)
-def _matcher(patterns: tuple[str, ...]) -> _Matcher:
-    return _Matcher(patterns)
+def _matcher(patterns: tuple[str, ...]):
+    rm = core.rust_matcher(patterns)
+    return _RustMatcher(rm) if rm is not None else _Matcher(patterns)
 
 
 def excluded(rel: str, patterns: Iterable[str]) -> bool:
@@ -194,6 +206,14 @@ class Rules:
         self.markers = list(markers)
         self.labels = dict(labels or {})
         self._m = _matcher(tuple(self.patterns))
+        self._rust = None
+        self._rust_done = False
+
+    def rust(self):
+        """Dieselben Regeln als Rust-Objekt (oder None, wenn der Rust-Kern fehlt)."""
+        if not self._rust_done:
+            self._rust, self._rust_done = core.rust_rules(self.patterns, self.markers), True
+        return self._rust
 
     # --- Aufbau ------------------------------------------------------------------------------
     @classmethod
@@ -260,6 +280,8 @@ class Rules:
         """Aus einer vollständigen Dateiliste: Ordner, die nach Inhalt ausgeschlossen sind (Pfad → Bezeichnung)."""
         if not self.markers:
             return {}
+        if self.rust() is not None:
+            return dict(self.rust().marker_dirs(list(rels)))
         files = {r.lower(): r for r in rels}
         dirs: dict[str, str] = {}
         for low, orig in files.items():
@@ -279,6 +301,9 @@ class Rules:
 
     def apply(self, files: dict) -> dict:
         """Filtert eine vollständige Liste rel → Wert (Server-Seite: alles kommt aus einem einzigen Scan)."""
+        if self.rust() is not None:
+            items = list(files.items())
+            return {k: v for (k, v), ok in zip(items, self.rust().keep([k for k, _v in items])) if ok}
         marked = {d.lower() for d in self.marker_dirs(files)}
         out = {}
         for rel, val in files.items():

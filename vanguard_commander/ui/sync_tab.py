@@ -157,6 +157,13 @@ class SyncTab(QWidget):
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color: {GREY};")
         v.addWidget(intro)
+        from ..sync import core
+        kern = QLabel(f"⚙️ Sync-Kern: {core.name()}" + ("" if core.rust() else f" – {core.why_python()}"))
+        kern.setStyleSheet(f"color: {GREEN if core.rust() else YELLOW};")
+        kern.setToolTip("Der Kern entscheidet über jeden Abgleich: Ausnahmen, Auflistung, SHA-256 und die Entscheidung "
+                        "je Datei.\nRust ist schneller (Prüfsummen parallel) und streng typisiert; die Python-Fassung "
+                        "liefert dieselben Ergebnisse und springt ein, wenn der Rust-Kern fehlt.")
+        v.addWidget(kern)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(["Name", "💻 PC", "🐧 Server", "Richtung", "Abgleich", "Status",
                                               "Zuletzt", "Papierkorb"])

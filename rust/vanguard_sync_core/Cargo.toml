@@ -1,0 +1,25 @@
+[package]
+name = "vanguard_sync_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Sync-Kern des Vanguard Commander: Ausnahmen, Auflistung, SHA-256 und Abgleich-Entscheidungen"
+publish = false
+
+[lib]
+name = "vanguard_sync_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["python"]
+python = ["dep:pyo3"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39", "generate-import-lib"], optional = true }
+regex = "1"
+sha2 = "0.10"
+rayon = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1

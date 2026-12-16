@@ -101,10 +101,15 @@ Older Macs (macOS 10.14–11): build locally with `build/build_macos.sh` – it 
 pip install -r requirements.txt
 python run_commander.py                 # run from source
 python -m unittest discover -s tests    # tests
+pip install ./rust/vanguard_sync_core   # optional: Rust sync core (needs Rust from rustup.rs)
 ```
 
+The folder-sync decisions (exclusions, local listing, SHA-256, per-file decision with all safety rules) run in a
+**Rust core** (`rust/vanguard_sync_core`, PyO3). Without it the same logic runs in Python – differential tests make
+sure both always give the same result. The build scripts and GitHub Actions compile the Rust core automatically.
+
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.4.0-beta1`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.5.0-beta1`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

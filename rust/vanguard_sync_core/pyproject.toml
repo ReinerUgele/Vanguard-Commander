@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "vanguard_sync_core"
+version = "0.1.0"
+description = "Sync-Kern des Vanguard Commander (Rust)"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.9"
+
+[tool.maturin]
+features = ["python"]

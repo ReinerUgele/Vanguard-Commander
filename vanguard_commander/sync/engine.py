@@ -27,6 +27,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from . import core
+from .decide_py import ABSENT, CHANGED, CHECK, NEW, SAME  # noqa: F401 – Zustände (auch für Aufrufer)
 from .excludes import Rules, group, parse_gitignore
 from .sides import SYNC_DIR, Side
 from .state import BaseEntry, StateDB
@@ -34,7 +36,6 @@ from .state import BaseEntry, StateDB
 MB = 1024 * 1024
 TRANSFER_OPS = ("up", "down", "conflict", "conflict_r", "conflict_l")
 
-ABSENT, SAME, CHANGED, NEW = "fehlt", "gleich", "geändert", "neu"
 
 
 @dataclass
@@ -82,20 +83,9 @@ class PairConfig:
         return {"up": ("l",), "down": ("r",)}.get(self.direction, ("l", "r"))
 
 
-_WIN_BAD = set('<>:"|?*\\')
-_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
-
-
 def windows_name_problem(rel: str) -> str:
-    for part in rel.split("/"):
-        bad = sorted({c for c in part if c in _WIN_BAD or ord(c) < 32})
-        if bad:
-            return "Zeichen " + " ".join(repr(c) for c in bad)
-        if part.endswith((".", " ")):
-            return "endet mit Punkt oder Leerzeichen"
-        if part.split(".")[0].upper() in _WIN_RESERVED:
-            return f"reservierter Name {part.split('.')[0]}"
-    return ""
+    """Name, den Windows nicht erlaubt? Rückgabe: Grund oder ''."""
+    return core.windows_name_problem(rel)
 
 
 def conflict_name(rel: str, label: str, when: float | None = None) -> str:
@@ -207,78 +197,31 @@ class SyncEngine:
                     if size == bs and abs(mtime - bm) < 1.0:
                         excl_del[rel] = "del_r" if tgt_key == "r" else "del_l"
 
-        def state(rel, cur, side) -> str:
-            if rel not in cur:
-                return ABSENT
-            b = B.get(rel)
-            if b is None:
-                return NEW
-            size, mtime = cur[rel]
-            bs, bm = (b.l_size, b.l_mtime) if side == "l" else (b.r_size, b.r_mtime)
-            return SAME if (size == bs and abs(mtime - bm) < 1.0) else "prüfen"
-
+        base = {rel: (b.l_size, b.l_mtime, b.r_size, b.r_mtime, b.sha) for rel, b in B.items()}
         rels = sorted(set(L) | set(R) | set(B))
-        ls = {r: state(r, L, "l") for r in rels}
-        rs = {r: state(r, R, "r") for r in rels}
-        need_l = [r for r in rels if ls[r] in (NEW, "prüfen")]
-        need_r = [r for r in rels if rs[r] in (NEW, "prüfen")]
+        ls = core.states(rels, L, base, True)
+        rs = core.states(rels, R, base, False)
+        need_l = [r for r in rels if ls[r] in (NEW, CHECK)]
+        need_r = [r for r in rels if rs[r] in (NEW, CHECK)]
         task.progress.emit(("text", f"Prüfsummen: {len(need_l)} lokal, {len(need_r)} auf dem Server …"))
         lsha = self.local.sha(need_l, task.cancelled)
         rsha = self.remote.sha(need_r, task.cancelled)
-        for r in rels:                                     # nur Zeit geändert, Inhalt gleich → „gleich“
-            b = B.get(r)
-            if ls[r] == "prüfen":
-                ls[r] = SAME if (b and lsha.get(r) == b.sha) else CHANGED
-            if rs[r] == "prüfen":
-                rs[r] = SAME if (b and rsha.get(r) == b.sha) else CHANGED
-            if b:                                          # Inhalt bekannt, auch ohne neu zu rechnen
-                if ls[r] == SAME:
-                    lsha.setdefault(r, b.sha)
-                if rs[r] == SAME:
-                    rsha.setdefault(r, b.sha)
 
-        acts: list[Action] = []
         initial = self.cfg.initial if self.cfg.initial in ("local", "remote") and \
             self.db.get("initial_done") != "1" else ""
         # Original muss zur Richtung passen: bei „nur herunterladen“ wird nie hochgeladen und umgekehrt
         if (initial == "local" and self.cfg.direction == "down") or (initial == "remote" and self.cfg.direction == "up"):
             initial = ""
-        for r in rels:
-            if r in excl_del:
-                acts.append(Action(excl_del[r], r, note="jetzt ausgeschlossen – am Ziel in den Sync-Papierkorb"))
-            elif initial and r not in B:
-                acts += self._initial(r, initial, L, R, lsha, rsha)
-            else:
-                acts += self._decide(r, ls[r], rs[r], B.get(r), L, R, lsha, rsha)
-        # Datei konnte nicht gelesen werden (gesperrt, keine Rechte, gerade gelöscht) → ohne Prüfsumme nichts tun
-        for i, a in enumerate(acts):
-            need = {"up": (a.sha,), "down": (a.sha,), "record": (a.sha,), "touch": (a.sha,),
-                    "conflict": (a.sha, a.sha2), "conflict_r": (a.sha, a.sha2), "conflict_l": (a.sha, a.sha2),
-                    "ask": (a.sha, a.sha2)}
-            if a.op in need and not all(need[a.op]):
-                acts[i] = Action("skip", a.rel, note="Datei konnte nicht gelesen werden (gesperrt, keine Rechte oder "
-                                                     "gerade gelöscht) – nächster Versuch beim nächsten Abgleich")
-        # Namen, die es auf diesem PC nicht geben kann (Windows: verbotene Zeichen/Namen; Windows/macOS:
-        # nur Groß-/Kleinschreibung verschieden) → überspringen statt bei jedem Lauf zu scheitern
-        if getattr(self.local, "case_insensitive", False) or getattr(self.local, "windows_names", False):
-            by_lower: dict[str, set] = {}
-            for r in rels:
-                by_lower.setdefault(r.lower(), set()).add(r)
-            for i, a in enumerate(acts):
-                why = ""
-                if getattr(self.local, "case_insensitive", False) and len(by_lower.get(a.rel.lower(), ())) > 1:
-                    why = "Namen unterscheiden sich nur in Groß-/Kleinschreibung – auf diesem PC nicht möglich"
-                elif getattr(self.local, "windows_names", False) and a.op in ("down", "conflict", "conflict_l") and \
-                        windows_name_problem(a.rel):
-                    why = f"Dateiname auf Windows nicht erlaubt ({windows_name_problem(a.rel)})"
-                if why and a.op not in ("skip", "drop"):
-                    acts[i] = Action("skip", a.rel, note=why)
-        # Geöffnete Datenbanken (es liegt ein -wal/-shm/-journal daneben) nie anfassen – eine Kopie mitten im
-        # Schreiben ist unbrauchbar, und Überschreiben unter einem laufenden Programm zerstört Daten.
-        for i, a in enumerate(acts):
-            if a.rel in busy and a.op not in ("record", "touch", "drop", "skip"):
-                acts[i] = Action("skip", a.rel, note="Datenbank ist gerade geöffnet (-wal/-shm/-journal) – "
-                                                     "wird abgeglichen, sobald sie geschlossen ist")
+        # Entscheidung je Datei samt Schutzregeln (unlesbar, unmögliche Namen, geöffnete Datenbanken) – im Kern
+        raw, lsha, rsha = core.decide(
+            rels=rels, l=L, r=R, base=base, ls=ls, rs=rs, lsha=lsha, rsha=rsha, direction=self.cfg.direction,
+            propagate_deletes=self.cfg.propagate_deletes, conflict=self.cfg.conflict,
+            resend_missing=self.cfg.resend_missing, initial=initial,
+            decisions={k: (str(v.get("win") or ""), str(v.get("l") or ""), str(v.get("r") or ""))
+                       for k, v in self.decisions.items() if isinstance(v, dict)},
+            excl_del=excl_del, busy=busy, case_insensitive=bool(getattr(self.local, "case_insensitive", False)),
+            windows_names=bool(getattr(self.local, "windows_names", False)))
+        acts = [Action(*a) for a in raw]
         destructive = sum(1 for a in acts if a.op in ("del_l", "del_r") or
                           (a.op in ("up", "down") and a.overwrite and not a.keep))   # Konflikt-Verlierer: Papierkorb
         total = max(len(B), len(L), len(R))
@@ -385,115 +328,6 @@ class SyncEngine:
                 ex = ", ".join(live[:3]) + (" …" if len(live) > 3 else "")
                 w.append(f"Live-Datei(en) – ändern sich gerade und würden ständig neu übertragen: {ex}. "
                          "Lieber ausschließen.")
-
-    def _initial(self, r, orig, L, R, lsha, rsha) -> list[Action]:
-        """Erster Abgleich mit Original: die andere Seite wird genau angeglichen."""
-        if orig == "remote":
-            if r in R:
-                if r in L and lsha.get(r) and lsha.get(r) == rsha.get(r):
-                    return [Action("record", r, rsha.get(r, ""))]
-                return [Action("down", r, rsha.get(r, ""), overwrite=r in L, note="Server ist das Original")]
-            return [Action("del_l", r, note="nur auf dem PC – Server ist das Original")]
-        if r in L:
-            if r in R and lsha.get(r) and lsha.get(r) == rsha.get(r):
-                return [Action("record", r, lsha.get(r, ""))]
-            return [Action("up", r, lsha.get(r, ""), overwrite=r in R, note="PC ist das Original")]
-        return [Action("del_r", r, note="nur auf dem Server – PC ist das Original")]
-
-    def _decide(self, r, l, rr, b, L, R, lsha, rsha) -> list[Action]:
-        d = self.cfg.direction
-        if d == "down":                       # Spiegelbild von „up“: Rollen tauschen
-            acts = self._one_way(r, rr, l, b, rsha, lsha, R)
-            swap = {"up": "down", "del_r": "del_l", "conflict_r": "conflict_l"}
-            for a in acts:
-                a.op = swap.get(a.op, a.op)
-            return acts
-        if d == "up":
-            return self._one_way(r, l, rr, b, lsha, rsha, L)
-        # ---- beidseitig
-        if l == ABSENT and rr == ABSENT:
-            return [Action("drop", r)]
-        if b is None:
-            if l == NEW and rr == ABSENT:
-                return [Action("up", r, lsha.get(r, ""))]
-            if l == ABSENT and rr == NEW:
-                return [Action("down", r, rsha.get(r, ""))]
-            if lsha.get(r) and lsha.get(r) == rsha.get(r):
-                return [Action("record", r, lsha.get(r, ""))]
-            return self._conflict(r, "auf beiden Seiten neu, verschieden", L, R, lsha, rsha)
-        if l == SAME and rr == SAME:
-            if (r in L and (L[r][0], L[r][1]) != (b.l_size, b.l_mtime)) or \
-                    (r in R and (R[r][0], R[r][1]) != (b.r_size, b.r_mtime)):
-                return [Action("touch", r, b.sha)]
-            return []
-        if l == CHANGED and rr == SAME:
-            return [Action("up", r, lsha.get(r, ""), overwrite=True)]
-        if l == SAME and rr == CHANGED:
-            return [Action("down", r, rsha.get(r, ""), overwrite=True)]
-        if l == CHANGED and rr == CHANGED:
-            if lsha.get(r) == rsha.get(r):
-                return [Action("record", r, lsha.get(r, ""))]
-            return self._conflict(r, "auf beiden Seiten geändert", L, R, lsha, rsha)
-        if l == ABSENT and rr == SAME:
-            if self.cfg.propagate_deletes:
-                return [Action("del_r", r)]
-            return [Action("down", r, rsha.get(r, b.sha), note="lokal gelöscht – wiederhergestellt")]
-        if l == ABSENT and rr == CHANGED:
-            return [Action("down", r, rsha.get(r, ""), note="lokal gelöscht, auf dem Server geändert – bleibt erhalten")]
-        if l == SAME and rr == ABSENT:
-            if self.cfg.propagate_deletes:
-                return [Action("del_l", r)]
-            return [Action("up", r, lsha.get(r, b.sha), note="auf dem Server gelöscht – wiederhergestellt")]
-        if l == CHANGED and rr == ABSENT:
-            return [Action("up", r, lsha.get(r, ""), note="auf dem Server gelöscht, lokal geändert – bleibt erhalten")]
-        return [Action("skip", r, note=f"unklarer Zustand {l}/{rr}")]
-
-    def _conflict(self, r, why, L, R, lsha, rsha) -> list[Action]:
-        """Beidseitig, beide Fassungen verschieden. Je nach Einstellung (oder deiner Entscheidung)."""
-        ls, rs = lsha.get(r, ""), rsha.get(r, "")
-        mode = self.cfg.conflict if self.cfg.conflict in ("remote", "local", "ask") else "copy"
-        how = "Einstellung"
-        if mode == "ask":
-            dec = self.decisions.get(r)
-            if dec and dec.get("l") == ls and dec.get("r") == rs:
-                mode, how = dec.get("win", "copy"), "deine Entscheidung"
-            else:
-                return [Action("ask", r, rs, ls, note=why)]
-        if mode == "remote":
-            return [Action("down", r, rs, overwrite=True, keep="l",
-                           note=f"Konflikt ({why}) – Server-Fassung gewinnt ({how}), PC-Fassung im Sync-Papierkorb")]
-        if mode == "local":
-            return [Action("up", r, ls, overwrite=True, keep="r",
-                           note=f"Konflikt ({why}) – PC-Fassung gewinnt ({how}), Server-Fassung im Sync-Papierkorb")]
-        return [Action("conflict", r, rs, ls, note=why)]
-
-    def _one_way(self, r, src, dst, b, ssha, dsha, S) -> list[Action]:
-        """Richtung „nur hin“: die Quelle bestimmt, Änderungen am Ziel werden nie still überschrieben."""
-        if src == ABSENT and dst == ABSENT:
-            return [Action("drop", r)]
-        if src == ABSENT:
-            if dst == SAME and b is not None and self.cfg.propagate_deletes:
-                return [Action("del_r", r)]
-            return [Action("drop", r)] if b is not None else []          # Ziel behält seine Datei
-        source_wins = self.cfg.conflict == "source"
-        if dst == ABSENT:
-            if b is not None and src == SAME and not self.cfg.resend_missing:
-                return []                       # Eingang: Ziel hat die Datei abgeholt – nicht erneut schicken
-            return [Action("up", r, ssha.get(r, b.sha if b else ""))]
-        if src in (NEW, CHANGED) or (b is None):
-            if ssha.get(r) and ssha.get(r) == dsha.get(r):
-                return [Action("record", r, ssha.get(r, ""))]
-            if (dst == SAME and b is not None) or source_wins:
-                return [Action("up", r, ssha.get(r, ""), overwrite=True,
-                               note="Quelle gewinnt" if dst != SAME else "")]
-            # Ziel hat eine eigene, andere Fassung → bleibt als Konfliktkopie auf dem Ziel erhalten
-            return [Action("conflict_r", r, ssha.get(r, ""), dsha.get(r, ""), note="Ziel hat eine eigene Fassung")]
-        if dst == CHANGED:
-            if source_wins:                     # Abbild der Quelle: eigene Änderung am Ziel wird ersetzt
-                return [Action("up", r, ssha.get(r, b.sha if b else ""), overwrite=True,
-                               note="am Ziel geändert – Quelle gewinnt")]
-            return [Action("skip", r, note="nur auf dem Ziel geändert – wird bei „nur hin“ nicht zurückübertragen")]
-        return []
 
     # ------------------------------------------------------------------------------- Ausführen
     def run(self, task, allow_destructive: bool = False, plan: SyncPlan | None = None) -> dict:
@@ -693,7 +527,7 @@ class SyncEngine:
         self.db.commit()
         status = "abgebrochen" if task.cancelled() else ("Fehler" if errors else
                                                            "Entscheidung nötig" if plan.ask else "synchron")
-        summary = {**plan.summary(), "fehler": len(errors), "papierkorb_aufgeräumt": purged,
+        summary = {**plan.summary(), "kern": core.name(), "fehler": len(errors), "papierkorb_aufgeräumt": purged,
                    "papierkorb_bytes": trash_bytes, "dateien": len(self.db.base())}
         if status in ("synchron", "Entscheidung nötig") and self.cfg.initial in ("local", "remote"):
             self.db.put("initial_done", "1")      # ab jetzt normaler Abgleich in der gewählten Richtung
