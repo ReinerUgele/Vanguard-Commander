@@ -33,7 +33,13 @@ jobs:
       - name: Qt-Bibliotheken (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libegl1
+      - uses: dtolnay/rust-toolchain@stable
       - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Rust-Sync-Kern (Tests und Python-Modul)
+        run: |
+          cargo test --no-default-features --manifest-path rust/vanguard_sync_core/Cargo.toml
+          python -m pip install ./rust/vanguard_sync_core
+          python -c "from vanguard_commander.sync import core; assert core.rust(), core.why_python(); print('Sync-Kern:', core.name())"
       - run: python -m unittest discover -s tests -v
       - run: pyinstaller --noconfirm --clean --workpath .pyi-work build/vanguard_commander.spec
       - name: Paketieren (macOS)
