@@ -206,6 +206,40 @@ class CoreCompareTest(unittest.TestCase):
             self.assertEqual(got_rs[2], got_py[2], f"Fall {case}: rsha")
 
 
+class UnsafeNamesTest(unittest.TestCase):
+    """Ein manipulierter Server darf mit Namen wie „../x“ nie außerhalb des Sync-Ordners schreiben lassen."""
+
+    def test_rel_check(self):
+        from vanguard_commander.sync.sides import unsafe_rel
+        for bad in ("../x", "a/../../x", "/etc/passwd", "a//b", "./a", "a/.", "", "a\x00b"):
+            self.assertTrue(unsafe_rel(bad), bad)
+        for ok in ("a.md", "docs/..notiz", "x/y z/ä.txt", ".env", "a..b"):
+            self.assertEqual(unsafe_rel(ok), "", ok)
+
+    def test_local_abs_refuses(self):
+        from vanguard_commander.sync.sides import UnsafePath
+        side = LocalSide(tempfile.mkdtemp())
+        with self.assertRaises(UnsafePath):
+            side.abs("../draußen.txt")
+
+    def test_remote_listing_drops_crafted_names(self):
+        from vanguard_commander.sync.sides import RemoteSide, UnsafePath
+
+        class Fake:
+            def scan(self, path):
+                return [{"full": "/srv/x/ok.md", "size": 1, "mtime": 1},
+                        {"full": "/srv/x/../../home/reiner/.bashrc", "size": 1, "mtime": 1},
+                        {"full": "/srv/x/a/./b", "size": 1, "mtime": 1},
+                        {"full": "/srv/anders/datei", "size": 1, "mtime": 1},
+                        {"full": "/srv/xy/datei", "size": 1, "mtime": 1}], []
+
+        side = RemoteSide(Fake(), "/srv/x")
+        self.assertEqual(list(side.list([])), ["ok.md"])
+        self.assertEqual(len(side.unsafe), 4)
+        with self.assertRaises(UnsafePath):
+            side.abs("../y")
+
+
 class FallbackTest(unittest.TestCase):
     def test_python_core_is_complete(self):
         """Auch ohne Rust-Kern muss alles da sein (Rückfall)."""

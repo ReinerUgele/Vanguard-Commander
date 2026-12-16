@@ -19,6 +19,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -40,6 +41,31 @@ def busy_of(rel: str) -> str | None:
         if rel.endswith(suf) and len(rel) > len(suf):
             return rel[: -len(suf)]
     return None
+
+
+def unsafe_rel(rel: str) -> str:
+    """Taugt ein relativer Pfad (vom Server oder aus dem Stand) als Ziel im Sync-Ordner? Rückgabe: Grund oder ''.
+    Schützt davor, dass ein manipulierter Server mit Namen wie „../../x“ außerhalb des Ordners schreiben lässt."""
+    if not rel or rel.startswith("/") or "\x00" in rel:
+        return "leer, absolut oder mit Nullzeichen"
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return "enthält „..“, „.“ oder doppelte /"
+    if os.name == "nt":                               # unter Linux/macOS sind das gewöhnliche Zeichen
+        if "\\" in rel:
+            return "enthält „\\“ (unter Windows ein Pfadtrenner)"
+        if re.match(r"^[A-Za-z]:", parts[0]):
+            return "beginnt mit einem Laufwerksbuchstaben"
+    return ""
+
+
+class UnsafePath(PermissionError):          # ein OSError: zählt beim Abgleich als Fehler dieser Datei
+    pass
+
+
+def _check_rel(rel: str) -> None:
+    if (why := unsafe_rel(rel)):
+        raise UnsafePath(f"Pfad „{rel}“ abgelehnt: {why}")
 
 
 _DATE_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -144,7 +170,17 @@ class LocalSide(Side):
         self.windows_names = os.name == "nt"
 
     def abs(self, rel: str) -> Path:
+        _check_rel(rel)
         return self.root.joinpath(*rel.split("/"))
+
+    def _inside(self, path: Path) -> None:
+        """Liegt der Ordner, in den geschrieben wird, wirklich im Sync-Ordner? Eine Verknüpfung (Symlink/Junction)
+        im Pfad könnte sonst nach draußen führen."""
+        real_root = os.path.realpath(self.root)
+        real = os.path.realpath(path.parent)
+        if os.path.normcase(real) != os.path.normcase(real_root) and \
+                not os.path.normcase(real).startswith(os.path.normcase(real_root) + os.sep):
+            raise UnsafePath(f"Ziel „{path}“ liegt über eine Verknüpfung außerhalb des Sync-Ordners – abgelehnt")
 
     @property
     def tmp_dir(self) -> Path:
@@ -227,8 +263,11 @@ class LocalSide(Side):
             if cancelled():
                 break
             try:
-                out[rel] = file_sha(self.abs(rel), cancelled)
-            except (OSError, InterruptedError):
+                path = self.abs(rel)
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue                          # Verknüpfung oder FIFO (Öffnen würde hängen) – nie
+                out[rel] = file_sha(path, cancelled)
+            except (OSError, InterruptedError, UnsafePath):
                 pass
         return out
 
@@ -257,9 +296,10 @@ class LocalSide(Side):
                     continue
                 if it.get("mtime"):
                     os.utime(tmp, (float(it["mtime"]), float(it["mtime"])))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self._inside(target)
                 if target.exists() or target.is_symlink():
                     self._to_trash(rel, "" if it.get("no_trash") else stamp)
-                target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(tmp, target)
                 res[rel] = ""
             except (OSError, InterruptedError) as exc:
@@ -267,11 +307,13 @@ class LocalSide(Side):
         return res
 
     def _to_trash(self, rel: str, stamp: str) -> None:
+        self._inside(self.abs(rel))
         if not stamp:                                # Papierkorb aus: endgültig
             os.remove(self.abs(rel))
             return
         dst = self.root / SYNC_DIR / "papierkorb" / Path(*stamp.split("/")) / Path(*rel.split("/"))
         dst.parent.mkdir(parents=True, exist_ok=True)
+        self._inside(dst)
         os.replace(self.abs(rel), dst)
 
     def trash(self, rels: list[str], stamp: str, no_trash=()) -> dict[str, str]:
@@ -286,6 +328,8 @@ class LocalSide(Side):
 
     def rename(self, rel: str, new_rel: str) -> None:
         dst = self.abs(new_rel)
+        self._inside(self.abs(rel))
+        self._inside(dst)
         if dst.exists():
             raise FileExistsError(f"{new_rel} existiert schon")
         os.rename(self.abs(rel), dst)
@@ -313,6 +357,7 @@ class LocalSide(Side):
         return os.path.lexists(self.abs(rel))
 
     def _trash_file(self, stamp: str, rel: str) -> Path:
+        _check_rel(rel)
         return self.trash_dir / Path(*stamp.split("/")) / Path(*rel.split("/"))
 
     def trash_has(self, stamp: str, rel: str) -> bool:
@@ -323,6 +368,7 @@ class LocalSide(Side):
         src = self._trash_file(stamp, rel)
         dst = self.abs(rel)
         Path(dst).parent.mkdir(parents=True, exist_ok=True)
+        self._inside(Path(dst))
         tmp = Path(dst).with_name(f".{Path(dst).name}.vanguard-part")
         shutil.copy2(src, tmp)
         os.replace(tmp, dst)
@@ -360,6 +406,7 @@ class RemoteSide(Side):
         self.label = label
 
     def abs(self, rel: str) -> str:
+        _check_rel(rel)
         return posixpath.join(self.root, rel)
 
     @property
@@ -379,12 +426,16 @@ class RemoteSide(Side):
     def list(self, rules) -> dict[str, tuple[int, float]]:
         rules = Rules.of(rules)
         files, _dirs = self.backend.scan(self.root)
-        cut = len(self.root.rstrip("/")) + 1
+        prefix = self.root.rstrip("/") + "/"
         raw = {}
         self.busy = set()
+        self.unsafe: list[str] = []
         for f in files:
-            rel = f["full"][cut:]
-            if not rel:
+            full = str(f.get("full") or "")
+            rel = full[len(prefix):] if full.startswith(prefix) else ""
+            if not rel or unsafe_rel(rel):
+                if full and full.rstrip("/") != prefix.rstrip("/"):
+                    self.unsafe.append(full)        # manipulierte oder unmögliche Namen nie übernehmen
                 continue
             if (db := busy_of(rel)) is not None:
                 self.busy.add(db)
@@ -493,16 +544,21 @@ class RemoteSide(Side):
                 ok.append(w)
         for i in range(0, len(ok), self.CHUNK):
             chunk = ok[i:i + self.CHUNK]
-            lines = []
+            q = shlex.quote
+            # Zielordner (aufgelöst) muss im Sync-Ordner liegen – eine Verknüpfung dort könnte sonst nach draußen
+            # führen (der Daemon schreibt als root)
+            lines = self._inside_head()
             for n, w in enumerate(chunk):
                 target = self.abs(w["rel"])
                 trash = posixpath.join(self.root, SYNC_DIR, "papierkorb", stamp, w["rel"])
-                q = shlex.quote
-                keep = (f"{{ mkdir -p {q(posixpath.dirname(trash))} && mv -f -- {q(target)} {q(trash)}; }}"
+                tdir = posixpath.dirname(target)
+                keep = (f"{{ mkdir -p {q(posixpath.dirname(trash))} && vcin {q(posixpath.dirname(trash))} && "
+                        f"mv -f -- {q(target)} {q(trash)}; }}"
                         if stamp and not w["no_trash"] else f"rm -f -- {q(target)}")
                 lines.append(
-                    f"if {{ [ ! -e {q(target)} ] && [ ! -L {q(target)} ] || {keep}; }} && "
-                    f"mkdir -p {q(posixpath.dirname(target))} && mv -f -- {q(w['tmp'])} {q(target)}; "
+                    f"if mkdir -p {q(tdir)} && vcin {q(tdir)} && "
+                    f"{{ [ ! -e {q(target)} ] && [ ! -L {q(target)} ] || {keep}; }} && "
+                    f"mv -f -- {q(w['tmp'])} {q(target)}; "
                     f"then echo 'VCOK {n}'; else echo 'VCERR {n}'; fi")
             out = self._sh("\n".join(lines))
             good = {int(m) for m in re.findall(r"^VCOK (\d+)$", out, re.M)}
@@ -511,11 +567,18 @@ class RemoteSide(Side):
                     res[w["rel"]] = "Umbenennen an den Zielort fehlgeschlagen"
         return res
 
+    def _inside_head(self) -> list[str]:
+        """Shell-Kopf: vcin <Ordner> prüft, ob der Ordner (Verknüpfungen aufgelöst) im Sync-Ordner liegt."""
+        # absolute Pfade – „cd“ ohne „--“, damit auch ältere BusyBox-Shells (NAS) es verstehen
+        return [f"vcroot=$(cd {shlex.quote(self.root)} && pwd -P) || exit 1",
+                'vcin() { d=$(cd "$1" 2>/dev/null && pwd -P) || return 1; '
+                'case "$d/" in "$vcroot"/*) return 0;; esac; return 1; }']
+
     def trash(self, rels: list[str], stamp: str, no_trash=()) -> dict[str, str]:
         res = {}
         for i in range(0, len(rels), self.CHUNK):
             chunk = rels[i:i + self.CHUNK]
-            lines = []
+            lines = self._inside_head()
             for n, rel in enumerate(chunk):
                 src = self.abs(rel)
                 if protocol.delete_problem(src):
@@ -523,10 +586,11 @@ class RemoteSide(Side):
                     continue
                 dst = posixpath.join(self.root, SYNC_DIR, "papierkorb", stamp, rel)
                 q = shlex.quote
-                cmd = f"mkdir -p {q(posixpath.dirname(dst))} && mv -f -- {q(src)} {q(dst)}" \
-                    if stamp and rel not in no_trash else f"rm -f -- {q(src)}"
+                guard = f"vcin {q(posixpath.dirname(src))}"
+                cmd = (f"{guard} && mkdir -p {q(posixpath.dirname(dst))} && vcin {q(posixpath.dirname(dst))} && "
+                       f"mv -f -- {q(src)} {q(dst)}") if stamp and rel not in no_trash else f"{guard} && rm -f -- {q(src)}"
                 lines.append(f"if {cmd}; then echo 'VCOK {n}'; else echo 'VCERR {n}'; fi")
-            out = self._sh("\n".join(lines)) if lines else ""
+            out = self._sh("\n".join(lines)) if len(lines) > 2 else ""
             good = {int(m) for m in re.findall(r"^VCOK (\d+)$", out, re.M)}
             for n, rel in enumerate(chunk):
                 if rel not in res:
@@ -535,7 +599,9 @@ class RemoteSide(Side):
 
     def rename(self, rel: str, new_rel: str) -> None:
         a, b = shlex.quote(self.abs(rel)), shlex.quote(self.abs(new_rel))
-        out = self._sh(f"if [ ! -e {b} ] && mv -- {a} {b}; then echo VCOK; fi", 60)
+        da, db = shlex.quote(posixpath.dirname(self.abs(rel))), shlex.quote(posixpath.dirname(self.abs(new_rel)))
+        out = self._sh("\n".join(self._inside_head()) +
+                       f"\nif vcin {da} && vcin {db} && [ ! -e {b} ] && mv -- {a} {b}; then echo VCOK; fi", 60)
         if "VCOK" not in out:
             raise OSError(f"Umbenennen von {rel} fehlgeschlagen")
 
@@ -579,8 +645,9 @@ class RemoteSide(Side):
         src = posixpath.join(self.trash_dir, stamp, rel)
         dst = self.abs(rel)
         tmp = posixpath.join(posixpath.dirname(dst), f".{posixpath.basename(dst)}.vanguard-part")
-        res = self.backend.exec(f"mkdir -p {q(posixpath.dirname(dst))} && cp -p -- {q(src)} {q(tmp)} && "
-                                f"mv -f -- {q(tmp)} {q(dst)}", timeout=600, quiet=True)
+        res = self.backend.exec("\n".join(self._inside_head()) +
+                                f"\nmkdir -p {q(posixpath.dirname(dst))} && vcin {q(posixpath.dirname(dst))} && "
+                                f"cp -p -- {q(src)} {q(tmp)} && mv -f -- {q(tmp)} {q(dst)}", timeout=600, quiet=True)
         if getattr(res, "rc", 0) != 0:
             raise RuntimeError(f"Wiederherstellen fehlgeschlagen: {(getattr(res, 'err', '') or res.out).strip()}")
 

@@ -75,7 +75,7 @@ mod py {
     /// PC-Ordner auflisten: ([(rel, Größe, Zeit)], [geöffnete Datenbanken])
     #[pyfunction]
     #[allow(clippy::type_complexity)]
-    fn list_local(py: Python<'_>, root: PathBuf, rules: &Rules) -> (Vec<(String, u64, f64)>, Vec<String>) {
+    fn list_local(py: Python<'_>, root: PathBuf, rules: &Rules) -> (Vec<(String, i64, f64)>, Vec<String>) {
         let r = &rules.0;
         let out = py.allow_threads(|| local::list_local(&root, r));
         (out.files, out.busy)

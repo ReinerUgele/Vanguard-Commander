@@ -178,6 +178,7 @@ class SearchResultsDialog(QDialog):
         self.resize(860, 500)
         v = QVBoxLayout(self)
         self.head = QLabel("")
+        self.head.setTextFormat(Qt.TextFormat.PlainText)
         self.head.setWordWrap(True)
         self.head.setStyleSheet("font-weight: 600;")
         v.addWidget(self.head)

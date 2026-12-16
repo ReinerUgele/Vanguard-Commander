@@ -1,6 +1,6 @@
 [package]
 name = "vanguard_sync_core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Sync-Kern des Vanguard Commander: Ausnahmen, Auflistung, SHA-256 und Abgleich-Entscheidungen"

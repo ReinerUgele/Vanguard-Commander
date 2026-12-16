@@ -521,6 +521,27 @@ class Base:
         self.assertEqual(res["status"], "synchron", res.get("errors"))
         self.assertEqual(len([k for k in tree(self.Rdir) if "Konflikt" in k]), 1)
 
+    # ---------------------------------------------------------------- Pfade und Verknüpfungen (16.12.)
+    @unittest.skipIf(os.name == "nt", "Verknüpfungen brauchen unter Windows Adminrechte")
+    def test_symlink_on_pc_cannot_redirect_download(self):
+        outside = Path(tempfile.mkdtemp())
+        (self.L / "docs").symlink_to(outside, target_is_directory=True)
+        self.touch(self.Rdir / "docs" / "neu.md", b"vom server")
+        res = self.run_sync(direction="down")
+        self.assertEqual(list(outside.iterdir()), [], "nie über eine Verknüpfung aus dem Sync-Ordner hinaus schreiben")
+        self.assertTrue(res["errors"] or res["status"] != "synchron")
+
+    @unittest.skipIf(os.name == "nt", "Verknüpfungen brauchen unter Windows Adminrechte")
+    def test_symlink_on_server_cannot_redirect_upload(self):
+        outside = Path(tempfile.mkdtemp())
+        (self.Rdir / "docs").symlink_to(outside, target_is_directory=True)
+        self.touch(self.L / "docs" / "neu.md", b"vom pc")
+        self.touch(self.L / "ok.md", b"ok")
+        res = self.run_sync(direction="up")
+        self.assertEqual(list(outside.iterdir()), [], "auf dem Server nie über eine Verknüpfung hinaus schreiben")
+        self.assertIn("docs/neu.md", res["errors"])
+        self.assertEqual((self.Rdir / "ok.md").read_bytes(), b"ok", "der Rest läuft normal")
+
     def test_profile_reports_mirror(self):
         """Profil „Luna-Berichte“: nur Server → PC, Server gewinnt, keine Konfliktkopien, kein Papierkorb,
         auf dem Server wird nichts angelegt oder gelöscht."""

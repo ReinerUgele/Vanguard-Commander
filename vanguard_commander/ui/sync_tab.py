@@ -120,6 +120,7 @@ class SyncTab(QWidget):
         self._running: dict | None = None        # {"pair": id, "task": Task}
         self._asked: dict[str, tuple] = {}       # zuletzt gezeigte offene Konflikte je Paar (nicht alle 5 min neu)
         self._asking = False
+        self._editing: str | None = None        # Paar, dessen Dialog gerade offen ist – läuft dann nicht los
         self._queue: list[tuple[str, bool]] = []  # (pair_id, allow_destructive)
         self._status: dict[str, tuple[str, str]] = {}   # id → (Text, Farbe)
         self._last_run: dict[str, float] = {}      # id → Zeitpunkt (diese Sitzung)
@@ -308,7 +309,12 @@ class SyncTab(QWidget):
             QMessageBox.information(self, "Sync", "Das Paar gleicht gerade ab – bitte warten oder abbrechen.")
             return
         dlg = SyncPairDialog(self, p)
-        if dlg.exec():
+        self._editing = pid
+        try:
+            accepted = dlg.exec()
+        finally:
+            self._editing = None
+        if accepted:
             new = dlg.result_pair
             if (new["local"], new["remote"], new["profile"]) != (p["local"], p["remote"], p["profile"]):
                 # andere Ordner → alter Stand passt nicht mehr: neu beginnen (erster Abgleich löscht nichts)
@@ -346,6 +352,7 @@ class SyncTab(QWidget):
                 return
             target = "Server" if new["direction"] == "up" else "PC"
             box = QMessageBox(self)
+            box.setTextFormat(Qt.TextFormat.PlainText)       # Dateinamen nie als HTML deuten
             box.setIcon(QMessageBox.Icon.Question)
             box.setWindowTitle("Ausnahmen geändert")
             box.setText(f"{len(newly)} Datei(en) liegen schon auf dem {target} (Ziel) und sind jetzt ausgeschlossen:"
@@ -397,7 +404,8 @@ class SyncTab(QWidget):
     # --- Planung -------------------------------------------------------------------------
     def _can_run(self, p: dict) -> bool:
         return (not p["paused"] and self.main.backend is not None and self.main.conn is not None
-                and self.main.current_profile_name() == p["profile"] and not self._overlap(p))
+                and self.main.current_profile_name() == p["profile"] and not self._overlap(p)
+                and p["id"] != self._editing)
 
     def on_connected(self):
         self._last_run.clear()            # nach dem Verbinden: alle Paare dieses Servers einmal abgleichen
@@ -611,6 +619,7 @@ class SyncTab(QWidget):
             return
         lst = "\n".join(f"  {r}  ({n}× in der letzten Stunde)" for r, n in plan.repeat[:8])
         box = QMessageBox(self)
+        box.setTextFormat(Qt.TextFormat.PlainText)       # Dateinamen nie als HTML deuten
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(f"Sync „{p['name']}“ angehalten")
         box.setText(f"Diese Datei(en) ändern sich ständig und wurden immer wieder übertragen:\n\n{lst}\n\n"

@@ -9,6 +9,16 @@
 - The sync tab shows which core is working ("⚙️ Sync-Kern: Rust 0.1.0"); every run records it in its log
 - The Rust crate also works without Python (`--no-default-features`) – the planned base for Nemeton's sync
 
+### Security
+- File names coming from a server are checked before anything is written on the PC: names with `..`, absolute paths, `\` or drive letters (Windows) are rejected and logged – a manipulated server or daemon can no longer make the sync write outside the sync folder
+- Links (symlinks/junctions) inside a sync folder can no longer redirect writes outside it – on the PC and on the server (where the daemon writes as root, every target folder is resolved and checked first)
+- Hashing skips anything that is not a regular file (a FIFO would block the sync)
+- File names are never interpreted as HTML in the sync dialogs
+
+### Fixes
+- A pair could start a sync while its settings dialog was open; it now waits until the dialog is closed
+- Rust core: file sizes are handled as signed numbers (a server reporting an odd size can no longer stop a sync) and hashing uses at most 4 files at once (fast on SSDs without thrashing a hard disk)
+
 ### Build
 - `build_windows.bat`, `build_linux.sh` and `build_macos.sh` compile the Rust core automatically when Rust is installed (rustup.rs; on Windows plus the Visual Studio Build Tools) and print which core is used
 - GitHub Actions installs Rust, runs `cargo test`, builds the core for every platform and stops if it would be missing from the build

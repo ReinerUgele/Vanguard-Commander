@@ -176,6 +176,7 @@ class SyncEngine:
             rules = self.cfg.rules(gi)
             L, R = rules.apply(L), rules.apply(R)
         busy = set(getattr(self.local, "busy", set())) | set(getattr(self.remote, "busy", set()))
+        self.unsafe = list(getattr(self.remote, "unsafe", []))
         B = {rel: b for rel, b in self.db.base().items()}
         self.decisions = self.db.get_json("decisions", {})
 
@@ -337,6 +338,9 @@ class SyncEngine:
         except Exception as exc:
             self.db.finish_run(run_id, "Fehler", {"fehler": str(exc)})
             raise
+        for full in getattr(self, "unsafe", [])[:50]:
+            self.db.log(run_id, "skip", full[-200:], "Name vom Server abgelehnt („..“, „\\“ oder außerhalb des "
+                                                     "Ordners) – wird nie übernommen", ok=False)
         if task.cancelled():                       # schon beim Lesen/Prüfen abgebrochen → nichts anfassen
             self.db.finish_run(run_id, "abgebrochen", plan.summary())
             return {"status": "abgebrochen", "errors": {}, "plan": plan, "run_id": run_id, **plan.summary()}

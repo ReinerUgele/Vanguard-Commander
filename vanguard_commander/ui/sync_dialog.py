@@ -857,6 +857,7 @@ class PreviewDialog(QDialog):
         self.resize(720, 520)
         v = QVBoxLayout(self)
         head = QLabel(str(res.get("notbremse", "")))
+        head.setTextFormat(Qt.TextFormat.PlainText)      # Dateinamen nie als HTML deuten
         head.setWordWrap(True)
         head.setStyleSheet("font-weight: 600;")
         v.addWidget(head)

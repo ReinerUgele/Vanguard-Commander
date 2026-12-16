@@ -12,9 +12,9 @@ pub const CHANGED: &str = "geändert";
 pub const NEW: &str = "neu";
 pub const CHECK: &str = "prüfen";
 
-pub type Stat = (u64, f64);
+pub type Stat = (i64, f64);
 /// Basis: (Größe PC, Zeit PC, Größe Server, Zeit Server, sha)
-pub type Base = (u64, f64, u64, f64, String);
+pub type Base = (i64, f64, i64, f64, String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {

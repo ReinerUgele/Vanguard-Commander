@@ -50,7 +50,7 @@ pub fn abs_path(root: &Path, rel: &str) -> PathBuf {
 }
 
 pub struct Listing {
-    pub files: Vec<(String, u64, f64)>,
+    pub files: Vec<(String, i64, f64)>,
     pub busy: Vec<String>,
 }
 
@@ -114,7 +114,7 @@ pub fn list_local(root: &Path, rules: &Rules) -> Listing {
             if !md.file_type().is_file() {
                 continue; // Verknüpfungen und Sonderdateien nie
             }
-            files.push((rel, md.len(), mtime_of(&md)));
+            files.push((rel, md.len() as i64, mtime_of(&md)));
         }
         // Reihenfolge wie os.walk (von oben nach unten); für das Ergebnis egal, nur für Lesbarkeit
         for item in keep_dirs.into_iter().rev() {
@@ -127,6 +127,10 @@ pub fn list_local(root: &Path, rules: &Rules) -> Listing {
 }
 
 fn sha_file(path: &Path) -> Option<String> {
+    // nur gewöhnliche Dateien – keine Verknüpfung, kein FIFO (Öffnen würde dort hängen)
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
     let mut f = fs::File::open(path).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
@@ -143,13 +147,30 @@ fn sha_file(path: &Path) -> Option<String> {
     Some(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
 }
 
+/// Höchstens so viele Dateien gleichzeitig: schnell auf SSDs, ohne eine Festplatte (HDD) zum Springen zu zwingen.
+pub const SHA_THREADS: usize = 4;
+
+fn pool() -> Option<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new().num_threads(SHA_THREADS).build().ok()
+}
+
 /// SHA-256 vieler Dateien parallel. Nicht lesbare Dateien fehlen im Ergebnis (wie in Python).
 pub fn sha256_files(root: &Path, rels: &[String]) -> Vec<(String, String)> {
-    rels.par_iter()
-        .filter_map(|rel| sha_file(&abs_path(root, rel)).map(|s| (rel.clone(), s)))
-        .collect()
+    let work = || {
+        rels.par_iter()
+            .filter_map(|rel| sha_file(&abs_path(root, rel)).map(|s| (rel.clone(), s)))
+            .collect()
+    };
+    match pool() {
+        Some(p) => p.install(work),
+        None => rels.iter().filter_map(|rel| sha_file(&abs_path(root, rel)).map(|s| (rel.clone(), s))).collect(),
+    }
 }
 
 pub fn sha256_paths(paths: &[String]) -> Vec<(String, String)> {
-    paths.par_iter().filter_map(|p| sha_file(Path::new(p)).map(|s| (p.clone(), s))).collect()
+    let work = || paths.par_iter().filter_map(|p| sha_file(Path::new(p)).map(|s| (p.clone(), s))).collect();
+    match pool() {
+        Some(p) => p.install(work),
+        None => paths.iter().filter_map(|p| sha_file(Path::new(p)).map(|s| (p.clone(), s))).collect(),
+    }
 }
