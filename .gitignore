@@ -10,3 +10,4 @@ Thumbs.db
 __pycache__/
 _to_delete/
 dist/
+rust/*/target/
