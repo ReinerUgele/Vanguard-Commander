@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.6.0 Beta 1
+# Vanguard Commander 6.6.0 Beta 2
 
 Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Sicherungen, Docker und Compose, Dienste
 (systemd), Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
@@ -202,6 +202,12 @@ etwa das Archiv vom Mini PC auf die NAS.
   braucht ihren Platz). Liegen Quelle und Ziel auf demselben Server (zweite Platte), wird direkt dort kopiert.
 * Datenbank-Dateien, Caches und Geheimnisse bleiben in der Voreinstellung draußen – abwählbar.
 
+## Sprache
+
+Die Oberfläche gibt es auf **Deutsch und Englisch**. Beim ersten Start richtet sie sich nach dem System, umstellen kannst
+du sie unter **⚙️ Einstellungen → Allgemein → Sprache** (gilt ab dem nächsten Start, der Commander bietet ihn gleich an).
+Selbst angelegte Namen – Profile, Sync-Paare, eigene Buttons – bleiben, wie sie sind.
+
 ## Im Hintergrund laufen
 
 Das Symbol neben der Uhr zeigt, ob alles in Ordnung ist, und meldet neue Dateien, fertige Sicherungen und alles, was
@@ -389,6 +395,7 @@ vanguard_commander/
                               excludes.py + default_excludes.json (Ausnahme-Gruppen),
                               core.py (Rust-Kern oder Python-Rückfall), decide_py.py (Entscheidung in Python)
                               relay.py (Sicherung von Server zu Server)
+  i18n.py  lang/en.py         Sprache: tr() für die Oberfläche, tr_msg() für Meldungen von Sync-Kern und Daemon
   autostart.py  updates.py    Mit dem Rechner starten, Hinweis auf neue Versionen
   presets.py                  Vorlagen für eigene Buttons
   serverinfo.py               Server-Status, Docker-, Compose- und systemd-Befehle samt Auswertung (ohne Qt, testbar)

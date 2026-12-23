@@ -11,17 +11,18 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..i18n import tr
 from ..serverinfo import (
     CRITICAL_UNITS, ENABLED_TEXT, NO_SYSTEMD, parse_services, service_command, service_log_command, service_state,
     services_command, USER_ENV,
 )
 from .theme import GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
-COLUMNS = ["Dienst", "Zustand", "Startet mit", "RAM", "Beschreibung"]
+COLUMNS = [tr("Dienst"), tr("Zustand"), tr("Startet mit"), "RAM", tr("Beschreibung")]
 COLORS = {"ok": GREEN, "warn": YELLOW, "crit": RED, "off": GREY}
-FILTERS = [("own", "Eigene Dienste"), ("running", "Laufende"), ("failed", "Mit Problemen"), ("all", "Alle")]
-VERBS = {"start": "Starten", "stop": "Stoppen", "restart": "Neustarten", "enable": "Mit dem Server starten",
-         "disable": "Nicht mehr mit dem Server starten"}
+FILTERS = [("own", tr("Eigene Dienste")), ("running", tr("Laufende")), ("failed", tr("Mit Problemen")), ("all", tr("Alle"))]
+VERBS = {"start": tr("Starten"), "stop": tr("Stoppen"), "restart": tr("Neustarten"), "enable": tr("Mit dem Server starten"),
+         "disable": tr("Nicht mehr mit dem Server starten")}
 
 
 class ServicesTab(QWidget):
@@ -35,40 +36,40 @@ class ServicesTab(QWidget):
         bar = QHBoxLayout()
         self.f_scope = QComboBox()
         self.f_scope.addItem("🖥️ System", False)
-        self.f_scope.addItem("👤 Mein Benutzer", True)
-        self.f_scope.setToolTip("System: Dienste des ganzen Servers (starten und stoppen braucht root).\n"
-                                "Mein Benutzer: eigene Dienste des angemeldeten Benutzers (systemctl --user), ohne root.")
+        self.f_scope.addItem(tr("👤 Mein Benutzer"), True)
+        self.f_scope.setToolTip(tr("System: Dienste des ganzen Servers (starten und stoppen braucht root).\n"
+                                   "Mein Benutzer: eigene Dienste des angemeldeten Benutzers (systemctl --user), ohne root."))
         self.f_scope.currentIndexChanged.connect(lambda _i: self._switch())
         bar.addWidget(self.f_scope)
         self.f_kind = QComboBox()
-        self.f_kind.addItem("Dienste", "service")
-        self.f_kind.addItem("Zeitpläne (Timer)", "timer")
+        self.f_kind.addItem(tr("Dienste"), "service")
+        self.f_kind.addItem(tr("Zeitpläne (Timer)"), "timer")
         self.f_kind.currentIndexChanged.connect(lambda _i: self._switch())
         bar.addWidget(self.f_kind)
         self.f_show = QComboBox()
         for key, label in FILTERS:
             self.f_show.addItem(label, key)
-        self.f_show.setToolTip("Eigene Dienste: selbst eingerichtete aus /etc/systemd/system – nicht die des Betriebssystems")
+        self.f_show.setToolTip(tr("Eigene Dienste: selbst eingerichtete aus /etc/systemd/system – nicht die des Betriebssystems"))
         self.f_show.activated.connect(lambda _i: (setattr(self, "_picked", True), self._show()))
         bar.addWidget(self.f_show)
         self.f_text = QLineEdit()
-        self.f_text.setPlaceholderText("Filtern … (z. B. luna)")
+        self.f_text.setPlaceholderText(tr("Filtern … (z. B. luna)"))
         self.f_text.setClearButtonEnabled(True)
         self.f_text.setMaximumWidth(260)
         self.f_text.textChanged.connect(lambda _t: self._show())
         bar.addWidget(self.f_text)
         bar.addStretch()
-        self.b_start = button("▶️ Starten", lambda: self.act("start"), bg="#2e7d32", fg="#ffffff", tip="systemctl start")
-        self.b_stop = button("⏹️ Stoppen", lambda: self.act("stop"), tip="systemctl stop")
-        self.b_restart = button("🔄 Neustarten", lambda: self.act("restart"), tip="systemctl restart")
-        self.b_logs = button("📡 Protokoll", self.logs, fg=YELLOW,
-                             tip="Letzte 200 Zeilen und live weiter (journalctl, Doppelklick)")
+        self.b_start = button(tr("▶️ Starten"), lambda: self.act("start"), bg="#2e7d32", fg="#ffffff", tip="systemctl start")
+        self.b_stop = button(tr("⏹️ Stoppen"), lambda: self.act("stop"), tip="systemctl stop")
+        self.b_restart = button(tr("🔄 Neustarten"), lambda: self.act("restart"), tip="systemctl restart")
+        self.b_logs = button(tr("📡 Protokoll"), self.logs, fg=YELLOW,
+                             tip=tr("Letzte 200 Zeilen und live weiter (journalctl, Doppelklick)"))
         self.b_info = button("ℹ️ Status", self.status_text, tip="systemctl status")
-        self.b_auto = button("Autostart an", self._toggle_auto, bg="#2c313a",
-                             tip="Soll der Dienst beim Hochfahren des Servers mitstarten? (systemctl enable / disable)")
+        self.b_auto = button(tr("Autostart an"), self._toggle_auto, bg="#2c313a",
+                             tip=tr("Soll der Dienst beim Hochfahren des Servers mitstarten? (systemctl enable / disable)"))
         for b in (self.b_start, self.b_stop, self.b_restart, self.b_logs, self.b_info, self.b_auto):
             bar.addWidget(b)
-        bar.addWidget(button("⚡", self.refresh, bg="#2c313a", tip="Neu laden (F5)"))
+        bar.addWidget(button("⚡", self.refresh, bg="#2c313a", tip=tr("Neu laden (F5)")))
         v.addLayout(bar)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -136,13 +137,13 @@ class ServicesTab(QWidget):
         rc, out, err = res
         if NO_SYSTEMD in out:
             self.timer.stop()
-            self.info.setText("Dieser Server benutzt kein systemd (typisch für NAS-Geräte) – Dienste lassen sich hier nicht "
-                              "anzeigen.")
+            self.info.setText(tr("Dieser Server benutzt kein systemd (typisch für NAS-Geräte) – Dienste lassen sich hier nicht "
+                                 "anzeigen."))
             return
         if rc != 0:
-            text = err.strip().splitlines()[0] if err.strip() else f"Rückgabewert {rc}"
+            text = err.strip().splitlines()[0] if err.strip() else tr("Rückgabewert {0}", rc)
             if "Failed to connect" in err or "bus" in err.lower():
-                text = "Für diesen Benutzer laufen gerade keine eigenen Dienste (kein Benutzer-systemd)." if user else text
+                text = tr("Für diesen Benutzer laufen gerade keine eigenen Dienste (kein Benutzer-systemd).") if user else text
             self.info.setText(f"⚠️ {text}")
             return
         self._units = parse_services(out)
@@ -173,16 +174,16 @@ class ServicesTab(QWidget):
                     it.setToolTip(self.main.masker.text(u["path"] or u["id"]))
                 if c == 1:
                     it.setForeground(QColor(COLORS[level]))
-                    it.setToolTip((f"seit {u['since']}" if u["since"] else "") +
-                                  (f"\n{u['restarts']} automatische Neustarts" if u["restarts"] else ""))
+                    it.setToolTip((tr("seit {0}", u['since']) if u["since"] else "") +
+                                  (tr("\n{0} automatische Neustarts", u['restarts']) if u["restarts"] else ""))
                 self.table.setItem(r, c, it)
             if u["id"] == keep:
                 self.table.selectRow(r)
         self.table.blockSignals(False)
         self.table.verticalScrollBar().setValue(scroll)
         bad = [u["id"].rsplit(".", 1)[0] for u in self._units if service_state(u)[1] == "crit"]
-        self.info.setText(f"{len(rows)} von {len(self._units)} angezeigt" +
-                          (f"  ·  ⚠️ Probleme: {', '.join(bad[:6])}" if bad else "  ·  keine Probleme"))
+        self.info.setText(tr("{0} von {1} angezeigt", len(rows), len(self._units)) +
+                          (tr("  ·  ⚠️ Probleme: {0}", ', '.join(bad[:6])) if bad else tr("  ·  keine Probleme")))
         self._update_buttons()
 
     # ------------------------------------------------------------------ Handeln
@@ -204,7 +205,7 @@ class ServicesTab(QWidget):
         self.b_logs.setEnabled(bool(u))
         self.b_info.setEnabled(bool(u))
         self.b_auto.setEnabled(bool(u) and u["enabled"] in ("enabled", "disabled"))
-        self.b_auto.setText("Autostart aus" if u and u["enabled"] == "enabled" else "Autostart an")
+        self.b_auto.setText(tr("Autostart aus") if u and u["enabled"] == "enabled" else tr("Autostart an"))
 
     def _toggle_auto(self):
         u = self._unit()
@@ -218,24 +219,24 @@ class ServicesTab(QWidget):
         name = u["id"].rsplit(".", 1)[0]
         if verb in ("stop", "disable", "restart") and not self.user and u["id"] in CRITICAL_UNITS:
             if QMessageBox.warning(
-                    self, "Vorsicht", f"„{name}“ gehört zu den Diensten, über die du überhaupt auf den Server kommst.\n\nWird er "
+                    self, tr("Vorsicht"), tr("„{0}“ gehört zu den Diensten, über die du überhaupt auf den Server kommst.\n\nWird er "
                     "gestoppt, kommst du aus der Ferne vielleicht nicht mehr hinein – dann hilft nur Bildschirm und Tastatur "
-                    "am Gerät (oder die Konsole des Anbieters).\n\nTrotzdem fortfahren?",
+                    "am Gerät (oder die Konsole des Anbieters).\n\nTrotzdem fortfahren?", name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
         elif verb in ("stop", "restart") and QMessageBox.question(
-                self, VERBS[verb], f"„{name}“ {'stoppen' if verb == 'stop' else 'neu starten'}?\n\n{u['desc']}") != \
+                self, VERBS[verb], (tr("„{0}“ stoppen?", name) if verb == "stop" else tr("„{0}“ neu starten?", name)) + f"\n\n{u['desc']}") != \
                 QMessageBox.StandardButton.Yes:
             return
         cmd = service_command(u["id"], verb, self.user)
 
         def done(ok: bool, text: str):
             if not ok:
-                QMessageBox.warning(self, VERBS[verb], f"{name}: {text.strip()[:1200] or 'Fehlgeschlagen'}\n\nMehr dazu im "
-                                    "„📡 Protokoll“ des Dienstes.")
+                QMessageBox.warning(self, VERBS[verb], tr("{0}: {1}\n\nMehr dazu im "
+                                    "„📡 Protokoll“ des Dienstes.", name, text.strip()[:1200] or tr('Fehlgeschlagen')))
             else:
-                self.main.log(f"Dienst „{name}“: {VERBS[verb]} – erledigt")
+                self.main.log(tr("Dienst „{0}“: {1} – erledigt", name, VERBS[verb]))
             self.refresh()
 
         if self.user:
@@ -249,9 +250,9 @@ class ServicesTab(QWidget):
         """Nach dem Bearbeiten einer Dienst-Datei nötig, sonst gilt weiter die alte Fassung."""
         def done(ok, text):
             if ok:
-                self.main.log("Dienst-Dateien neu eingelesen – laufende Dienste nutzen sie nach einem Neustart des Dienstes")
+                self.main.log(tr("Dienst-Dateien neu eingelesen – laufende Dienste nutzen sie nach einem Neustart des Dienstes"))
             else:
-                QMessageBox.warning(self, "Dienste", text or "Fehlgeschlagen")
+                QMessageBox.warning(self, tr("Dienste"), text or tr("Fehlgeschlagen"))
             self.refresh()
 
         if self.user:
@@ -264,7 +265,7 @@ class ServicesTab(QWidget):
     def logs(self):
         u = self._unit()
         if u:
-            self.main.open_live(f"Protokoll · {u['id'].rsplit('.', 1)[0]}", service_log_command(u["id"], self.user),
+            self.main.open_live(tr("Protokoll · {0}", u['id'].rsplit('.', 1)[0]), service_log_command(u["id"], self.user),
                                 as_root=not self.user, as_user=self.user)
 
     def status_text(self):
@@ -302,6 +303,6 @@ class ServicesTab(QWidget):
                 m.addAction(b.text(), fn)
         if u["path"] and u["own"]:
             m.addSeparator()
-            m.addAction("✏️ Dienst-Datei bearbeiten", lambda: self.main.files.edit_file(True, {"full": u["path"]}))
-            m.addAction("🔃 Geänderte Dienst-Dateien einlesen", self.reload_units)
+            m.addAction(tr("✏️ Dienst-Datei bearbeiten"), lambda: self.main.files.edit_file(True, {"full": u["path"]}))
+            m.addAction(tr("🔃 Geänderte Dienst-Dateien einlesen"), self.reload_units)
         m.exec(self.cursor().pos())

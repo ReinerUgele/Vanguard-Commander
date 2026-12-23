@@ -11,7 +11,9 @@ confirm (vor dem Ausführen nachfragen – für Befehle, die etwas verändern).
 
 from __future__ import annotations
 
-DEFAULT_GROUP = "Allgemein"
+from .i18n import tr
+
+DEFAULT_GROUP = tr("Allgemein")
 
 
 def _p(group: str, name: str, cmd: str, root: bool = False, confirm: bool = False) -> dict:
@@ -20,51 +22,51 @@ def _p(group: str, name: str, cmd: str, root: bool = False, confirm: bool = Fals
 
 PRESETS: list[dict] = [
     # --- System ---------------------------------------------------------------------------
-    _p("System", "Systemübersicht", "hostnamectl 2>/dev/null; echo; uptime"),
-    _p("System", "Festplatten (df -h)", "df -h -x tmpfs -x devtmpfs -x squashfs -x overlay"),
-    _p("System", "Speicher (free -h)", "free -h"),
-    _p("System", "Top-Prozesse CPU", "ps aux --sort=-%cpu | head -n 15"),
-    _p("System", "Top-Prozesse RAM", "ps aux --sort=-%mem | head -n 15"),
-    _p("System", "Größte Ordner in /opt", "du -xh --max-depth=1 /opt 2>/dev/null | sort -rh | head -n 20", root=True),
-    _p("System", "Fehlgeschlagene Dienste", "systemctl --failed --no-pager"),
-    _p("System", "Fehler im Systemlog (heute)", "journalctl -p err --since today --no-pager | tail -n 60", root=True),
-    _p("System", "Neustart nötig?",
-       "if [ -f /var/run/reboot-required ]; then cat /var/run/reboot-required; "
-       "cat /var/run/reboot-required.pkgs 2>/dev/null; else echo 'Kein Neustart nötig.'; fi"),
-    _p("System", "Server neu starten", "systemctl reboot", root=True, confirm=True),
+    _p("System", tr("Systemübersicht"), "hostnamectl 2>/dev/null; echo; uptime"),
+    _p("System", tr("Festplatten (df -h)"), "df -h -x tmpfs -x devtmpfs -x squashfs -x overlay"),
+    _p("System", tr("Speicher (free -h)"), "free -h"),
+    _p("System", tr("Top-Prozesse CPU"), "ps aux --sort=-%cpu | head -n 15"),
+    _p("System", tr("Top-Prozesse RAM"), "ps aux --sort=-%mem | head -n 15"),
+    _p("System", tr("Größte Ordner in /opt"), "du -xh --max-depth=1 /opt 2>/dev/null | sort -rh | head -n 20", root=True),
+    _p("System", tr("Fehlgeschlagene Dienste"), "systemctl --failed --no-pager"),
+    _p("System", tr("Fehler im Systemlog (heute)"), "journalctl -p err --since today --no-pager | tail -n 60", root=True),
+    _p("System", tr("Neustart nötig?"),
+       tr("if [ -f /var/run/reboot-required ]; then cat /var/run/reboot-required; "
+          "cat /var/run/reboot-required.pkgs 2>/dev/null; else echo 'Kein Neustart nötig.'; fi")),
+    _p("System", tr("Server neu starten"), "systemctl reboot", root=True, confirm=True),
     # --- Wartung --------------------------------------------------------------------------
-    _p("Wartung", "Verfügbare Updates", "apt list --upgradable 2>/dev/null"),
-    _p("Wartung", "Paket-Cache aufräumen", "apt-get clean && apt-get autoremove -y", root=True, confirm=True),
-    _p("Wartung", "Journal auf 14 Tage kürzen", "journalctl --vacuum-time=14d", root=True, confirm=True),
+    _p(tr("Wartung"), tr("Verfügbare Updates"), "apt list --upgradable 2>/dev/null"),
+    _p(tr("Wartung"), tr("Paket-Cache aufräumen"), "apt-get clean && apt-get autoremove -y", root=True, confirm=True),
+    _p(tr("Wartung"), tr("Journal auf 14 Tage kürzen"), "journalctl --vacuum-time=14d", root=True, confirm=True),
     # --- Docker ---------------------------------------------------------------------------
-    _p("Docker", "Docker-Speicherbelegung", "docker system df", root=True),
-    _p("Docker", "Ressourcen je Container",
+    _p("Docker", tr("Docker-Speicherbelegung"), "docker system df", root=True),
+    _p("Docker", tr("Ressourcen je Container"),
        "docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}'", root=True),
-    _p("Docker", "Compose-Projekte", "docker compose ls", root=True),
+    _p("Docker", tr("Compose-Projekte"), "docker compose ls", root=True),
     _p("Docker", "Images",
        "docker images --format 'table {{.Repository}}\\t{{.Tag}}\\t{{.Size}}\\t{{.CreatedSince}}'", root=True),
-    _p("Docker", "Ungenutzte Images löschen", "docker image prune -af", root=True, confirm=True),
+    _p("Docker", tr("Ungenutzte Images löschen"), "docker image prune -af", root=True, confirm=True),
     # --- Netzwerk -------------------------------------------------------------------------
-    _p("Netzwerk", "IP-Adressen", "ip -br address"),
-    _p("Netzwerk", "Öffentliche IP", "curl -s --max-time 5 https://ifconfig.me; echo"),
-    _p("Netzwerk", "Offene Ports (ss -tulpn)", "ss -tulpn", root=True),
-    _p("Netzwerk", "Aktive Verbindungen", "ss -tn state established | head -n 40"),
-    _p("Netzwerk", "DNS-Test", "getent hosts example.org || echo 'DNS-Auflösung fehlgeschlagen'"),
+    _p(tr("Netzwerk"), tr("IP-Adressen"), "ip -br address"),
+    _p(tr("Netzwerk"), tr("Öffentliche IP"), "curl -s --max-time 5 https://ifconfig.me; echo"),
+    _p(tr("Netzwerk"), tr("Offene Ports (ss -tulpn)"), "ss -tulpn", root=True),
+    _p(tr("Netzwerk"), tr("Aktive Verbindungen"), "ss -tn state established | head -n 40"),
+    _p(tr("Netzwerk"), tr("DNS-Test"), tr("getent hosts example.org || echo 'DNS-Auflösung fehlgeschlagen'")),
     # --- Sicherheit -----------------------------------------------------------------------
-    _p("Sicherheit", "Letzte Anmeldungen", "last -n 20 -a", root=True),
-    _p("Sicherheit", "Fehlgeschlagene SSH-Logins (heute)",
-       "journalctl -u ssh -u sshd --since today --no-pager | grep -iE 'failed|invalid' | tail -n 30 "
-       "|| echo 'Keine Fehlversuche heute.'", root=True),
-    _p("Sicherheit", "Fail2ban-Status", "fail2ban-client status", root=True),
-    _p("Sicherheit", "Firewall-Status", "ufw status verbose", root=True),
-    _p("Sicherheit", "Angemeldete Benutzer", "who -a"),
+    _p(tr("Sicherheit"), tr("Letzte Anmeldungen"), "last -n 20 -a", root=True),
+    _p(tr("Sicherheit"), tr("Fehlgeschlagene SSH-Logins (heute)"),
+       tr("journalctl -u ssh -u sshd --since today --no-pager | grep -iE 'failed|invalid' | tail -n 30 "
+          "|| echo 'Keine Fehlversuche heute.'"), root=True),
+    _p(tr("Sicherheit"), tr("Fail2ban-Status"), "fail2ban-client status", root=True),
+    _p(tr("Sicherheit"), tr("Firewall-Status"), "ufw status verbose", root=True),
+    _p(tr("Sicherheit"), tr("Angemeldete Benutzer"), "who -a"),
 ]
 
 # Die bisherigen Standard-Buttons bleiben wie gehabt erhalten.
 DEFAULT_COMMANDS: list[dict] = [
-    _p(DEFAULT_GROUP, "Festplatten (df -h)", "df -h"),
-    _p(DEFAULT_GROUP, "Speicher (free -m)", "free -m"),
-    _p(DEFAULT_GROUP, "Offene Ports (ss -tulpn)", "ss -tulpn", root=True),
+    _p(DEFAULT_GROUP, tr("Festplatten (df -h)"), "df -h"),
+    _p(DEFAULT_GROUP, tr("Speicher (free -m)"), "free -m"),
+    _p(DEFAULT_GROUP, tr("Offene Ports (ss -tulpn)"), "ss -tulpn", root=True),
 ]
 
 

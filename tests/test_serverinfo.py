@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import serverinfo as si  # noqa: E402
 
 SAMPLE = """cpu  4705 356 584 3699176 23060 0 277 0 0 0

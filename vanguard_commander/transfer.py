@@ -32,6 +32,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 
+from .i18n import tr
+
 RESUME_MIN = 8 * 1024 * 1024        # kleinere Reste lohnen das Liegenlassen nicht
 SMALL_FILE = 16 * 1024 * 1024
 PARALLEL = 3
@@ -138,8 +140,8 @@ def _run(files: list, task, total: int, transfer_one, batch_ctx, backend=None) -
             if generation[0] != seen_gen and not lost():
                 return True                # ein anderer Strang hat schon neu verbunden
             for attempt, wait in enumerate(RECONNECT_WAITS, 1):
-                task.progress.emit(("text", f"⚠️ Verbindung verloren – neuer Versuch {attempt}/"
-                                            f"{len(RECONNECT_WAITS)} in {wait} s …"))
+                task.progress.emit(("text", tr("⚠️ Verbindung verloren – neuer Versuch {0}/"
+                                               "{1} in {2} s …", attempt, len(RECONNECT_WAITS), wait)))
                 end = time.monotonic() + wait
                 while time.monotonic() < end:
                     if stopped():
@@ -148,14 +150,14 @@ def _run(files: list, task, total: int, transfer_one, batch_ctx, backend=None) -
                 try:
                     backend.reconnect()
                     generation[0] += 1
-                    task.progress.emit(("text", "✔ Wieder verbunden – mache weiter …"))
+                    task.progress.emit(("text", tr("✔ Wieder verbunden – mache weiter …")))
                     return True
                 except Exception as exc:  # noqa: BLE001
                     last = exc
             with lock:
-                errors.append(f"Verbindung verloren und Neuverbinden fehlgeschlagen ({last}). "
-                              "Übertragung angehalten – nach dem Verbinden mit „Nur neue und geänderte“ "
-                              "geht es dort weiter.")
+                errors.append(tr("Verbindung verloren und Neuverbinden fehlgeschlagen ({0}). "
+                                 "Übertragung angehalten – nach dem Verbinden mit „Nur neue und geänderte“ "
+                                 "geht es dort weiter.", last))
             stop.set()
             return False
 
@@ -227,7 +229,7 @@ def _batch(backend):
 def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = False, move: bool = False) -> dict:
     """move=True: jede lokale Datei wird gelöscht, sobald sie vollständig auf dem Server ist; danach leere
     Quellordner. Übersprungene (schon vorhandene) Dateien bleiben liegen."""
-    task.progress.emit(("text", "Lese lokale Dateien …"))
+    task.progress.emit(("text", tr("Lese lokale Dateien …")))
     dirs, files = [], []
     for p in items:
         if p.is_dir():
@@ -247,7 +249,7 @@ def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = F
                           "mtime": st.st_mtime, "label": p.name})
     skipped = 0
     if skip_same and files:
-        task.progress.emit(("text", "Vergleiche mit dem Ziel …"))
+        task.progress.emit(("text", tr("Vergleiche mit dem Ziel …")))
         index = remote_index(backend, rdest, [p.name for p in items if p.is_dir()])
         keep = []
         for f in files:
@@ -266,7 +268,7 @@ def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = F
         try:
             backend.mkdir(d)
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"Ordner {d}: {exc}")
+            errors.append(tr("Ordner {0}: {1}", d, exc))
 
     moved = [0]
     mlock = threading.Lock()
@@ -277,7 +279,7 @@ def upload_job(backend, items: list[Path], rdest: str, task, skip_same: bool = F
             try:
                 os.remove(f["local"])
             except OSError as exc:
-                raise MoveError(f"übertragen, aber Quelle nicht gelöscht: {exc}") from exc
+                raise MoveError(tr("übertragen, aber Quelle nicht gelöscht: {0}", exc)) from exc
             with mlock:
                 moved[0] += 1
         return resumed
@@ -331,7 +333,7 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
     remote_dirs: list[str] = []
     for e in entries:
         if e["dir"]:
-            task.progress.emit(("text", f"Lese Ordner {e['full']} …"))
+            task.progress.emit(("text", tr("Lese Ordner {0} …", e['full'])))
             f, d = backend.scan(e["full"])
             files += f
             dirs += d
@@ -369,7 +371,7 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
             try:
                 backend.remove_file(f["remote"])
             except Exception as exc:  # noqa: BLE001
-                raise MoveError(f"übertragen, aber auf dem Server nicht gelöscht: {exc}") from exc
+                raise MoveError(tr("übertragen, aber auf dem Server nicht gelöscht: {0}", exc)) from exc
             with mlock:
                 moved[0] += 1
         return resumed
@@ -379,7 +381,7 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
         try:
             backend.remove_empty_dirs(sorted(set(remote_dirs), key=lambda d: d.count("/"), reverse=True))
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"Leere Ordner auf dem Server nicht entfernt: {exc}")
+            errors.append(tr("Leere Ordner auf dem Server nicht entfernt: {0}", exc))
     return {"count": len(plan), "skipped": skipped, "resumed": resumed, "errors": errors,
             "cancelled": task.cancelled(), "moved": moved[0]}
 
@@ -389,9 +391,9 @@ def local_delete_problem(path: Path) -> str:
     """Sperre für offensichtlich fatale Ziele (Laufwerkswurzel, Benutzerordner)."""
     p = Path(path).resolve()
     if p == Path(p.anchor) or str(p) == p.anchor:
-        return f"{p} ist eine Laufwerkswurzel – wird nicht gelöscht."
+        return tr("{0} ist eine Laufwerkswurzel – wird nicht gelöscht.", p)
     if p == Path.home().resolve():
-        return f"{p} ist dein Benutzerordner – wird nicht gelöscht."
+        return tr("{0} ist dein Benutzerordner – wird nicht gelöscht.", p)
     return ""
 
 
@@ -410,7 +412,7 @@ def delete_local_job(paths: list[str], task) -> dict:
         now = time.monotonic()
         if now - last[0] > 0.2:
             last[0] = now
-            task.progress.emit(("text", f"Lösche … {done[0]} Dateien · {name}"))
+            task.progress.emit(("text", tr("Lösche … {0} Dateien · {1}", done[0], name)))
 
     def on_error(func, p, exc_info=None):
         try:

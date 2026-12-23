@@ -13,6 +13,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout
 
+from ..i18n import tr
 from ..serverinfo import strip_ansi
 from .theme import GREEN, GREY, RED, YELLOW, button
 from .workers import error_text
@@ -32,14 +33,14 @@ class LiveLogWindow(QDialog):
         self.resize(1000, 620)
         v = QVBoxLayout(self)
         bar = QHBoxLayout()
-        self.btn_toggle = button("⏸️ Anhalten", self.toggle, bg="#3e4451", tip="Anzeige anhalten / fortsetzen")
+        self.btn_toggle = button(tr("⏸️ Anhalten"), self.toggle, bg="#3e4451", tip=tr("Anzeige anhalten / fortsetzen"))
         bar.addWidget(self.btn_toggle)
-        bar.addWidget(button("🧹 Leeren", lambda: self.view.clear(), bg="#2c313a", tip="Anzeige leeren"))
-        self.follow = QCheckBox("Mitlaufen")
+        bar.addWidget(button(tr("🧹 Leeren"), lambda: self.view.clear(), bg="#2c313a", tip=tr("Anzeige leeren")))
+        self.follow = QCheckBox(tr("Mitlaufen"))
         self.follow.setChecked(True)
         bar.addWidget(self.follow)
         self.highlight = QLineEdit()
-        self.highlight.setPlaceholderText("Nur Zeilen mit … (Filter, leer = alle)")
+        self.highlight.setPlaceholderText(tr("Nur Zeilen mit … (Filter, leer = alle)"))
         self.highlight.setFixedWidth(260)
         bar.addWidget(self.highlight)
         bar.addStretch()
@@ -64,7 +65,7 @@ class LiveLogWindow(QDialog):
 
     def start(self):
         if self.backend is None or self.conn is not self.main.conn:
-            self._set_status("Nicht verbunden", RED)
+            self._set_status(tr("Nicht verbunden"), RED)
             return
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         backend, cmd, as_root, pw = self.backend, self.cmd, self.as_root, self.sudo_password
@@ -79,8 +80,8 @@ class LiveLogWindow(QDialog):
             on_ok=lambda rc: self._ended(holder.get("t"), rc),
             on_fail=lambda e: self._ended(holder.get("t"), None, error_text(e)))
         holder["t"] = self.task
-        self.btn_toggle.setText("⏸️ Anhalten")
-        self._set_status("● läuft", GREEN)
+        self.btn_toggle.setText(tr("⏸️ Anhalten"))
+        self._set_status(tr("● läuft"), GREEN)
 
     def stop(self):
         if self.task is not None:
@@ -90,10 +91,10 @@ class LiveLogWindow(QDialog):
     def toggle(self):
         if self.task is not None:
             self.stop()
-            self.btn_toggle.setText("▶️ Fortsetzen")
-            self._set_status("angehalten", YELLOW)
+            self.btn_toggle.setText(tr("▶️ Fortsetzen"))
+            self._set_status(tr("angehalten"), YELLOW)
         else:
-            self.view.appendPlainText("──────── fortgesetzt ────────")
+            self.view.appendPlainText(tr("──────── fortgesetzt ────────"))
             self.start()
 
     def _data(self, task, chunk: bytes):
@@ -128,12 +129,12 @@ class LiveLogWindow(QDialog):
             self.view.appendPlainText(self._pending)
             self._pending = ""
         if err:
-            self._set_status(f"Fehler: {err}", RED)
+            self._set_status(tr("Fehler: {0}", err), RED)
         elif rc is None:
-            self._set_status("beendet", GREY)
+            self._set_status(tr("beendet"), GREY)
         else:
-            self._set_status(f"beendet (Rückgabewert {rc})", GREY if rc == 0 else YELLOW)
-        self.btn_toggle.setText("▶️ Neu starten")
+            self._set_status(tr("beendet (Rückgabewert {0})", rc), GREY if rc == 0 else YELLOW)
+        self.btn_toggle.setText(tr("▶️ Neu starten"))
         if self.on_finished is not None:
             self.on_finished(rc)
 
@@ -141,7 +142,7 @@ class LiveLogWindow(QDialog):
         # Bei Aktionen (Aktualisieren, Aufräumen …) würde Schließen mittendrin abbrechen – bei Protokollen egal
         if self.task is not None and self.on_finished is not None:
             from PyQt6.QtWidgets import QMessageBox
-            if QMessageBox.question(self, "Läuft noch", "Der Befehl läuft noch. Wirklich mittendrin abbrechen?") != \
+            if QMessageBox.question(self, tr("Läuft noch"), tr("Der Befehl läuft noch. Wirklich mittendrin abbrechen?")) != \
                     QMessageBox.StandardButton.Yes:
                 ev.ignore()
                 return

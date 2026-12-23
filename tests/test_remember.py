@@ -13,6 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("VANGUARD_CONFIG_DIR", tempfile.mkdtemp(prefix="vg-cfg-"))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import remember  # noqa: E402
 
 FAKE = """#!/bin/sh

@@ -17,6 +17,7 @@ from typing import Any
 
 import paramiko
 
+from .i18n import tr
 from .config import clean_host, effective_key_path
 
 
@@ -26,7 +27,7 @@ class SshError(Exception):
 
 class HostKeyUnknown(SshError):
     def __init__(self, host: str, key_type: str, fp: str):
-        super().__init__(f"Unbekannter Server-Schlüssel für {host}")
+        super().__init__(tr("Unbekannter Server-Schlüssel für {0}", host))
         self.host, self.key_type, self.fingerprint = host, key_type, fp
 
 
@@ -87,7 +88,7 @@ class SshConnection:
         host = clean_host(self.profile.get("host", ""))[0]
         user = self.profile.get("ssh_user", "").strip()
         if not host or not user:
-            raise SshError("Im Profil fehlen Host oder SSH-Benutzer.")
+            raise SshError(tr("Im Profil fehlen Host oder SSH-Benutzer."))
         port = int(self.profile.get("ssh_port", 22) or 22)
 
         client = paramiko.SSHClient()
@@ -109,8 +110,8 @@ class SshConnection:
         key_path = effective_key_path(self.profile)
         if use_key:
             if not key_path.exists():
-                raise AuthNeeded("password", f"Schlüssel {key_path} fehlt. Bitte in den Einstellungen "
-                                             "erzeugen und auf dem Server hinterlegen – oder mit Passwort anmelden.")
+                raise AuthNeeded("password", tr("Schlüssel {0} fehlt. Bitte in den Einstellungen "
+                                                "erzeugen und auf dem Server hinterlegen – oder mit Passwort anmelden.", key_path))
             kwargs["key_filename"] = str(key_path)
             if key_passphrase:
                 kwargs["passphrase"] = key_passphrase
@@ -127,27 +128,27 @@ class SshConnection:
         except paramiko.BadHostKeyException as exc:
             client.close()
             raise HostKeyChanged(
-                f"ACHTUNG: Der Server-Schlüssel von {host} hat sich geändert! Das kann ein Angriff sein "
-                f"oder der Server wurde neu installiert. Verbindung abgebrochen.\n"
-                f"Wenn die Änderung bekannt ist: Eintrag für {host} in {self.known_hosts} entfernen."
+                tr("ACHTUNG: Der Server-Schlüssel von {0} hat sich geändert! Das kann ein Angriff sein "
+                   "oder der Server wurde neu installiert. Verbindung abgebrochen.\n"
+                   "Wenn die Änderung bekannt ist: Eintrag für {1} in {2} entfernen.", host, host, self.known_hosts)
             ) from exc
         except paramiko.PasswordRequiredException as exc:
             client.close()
-            raise AuthNeeded("key_passphrase", f"Der Schlüssel {key_path.name} ist mit einer Passphrase geschützt.") from exc
+            raise AuthNeeded("key_passphrase", tr("Der Schlüssel {0} ist mit einer Passphrase geschützt.", key_path.name)) from exc
         except paramiko.AuthenticationException as exc:
             client.close()
             if password:
-                raise AuthRejected("Anmeldung abgelehnt – Passwort oder Schlüssel stimmt nicht.") from exc
+                raise AuthRejected(tr("Anmeldung abgelehnt – Passwort oder Schlüssel stimmt nicht.")) from exc
             if use_key:
-                raise AuthNeeded("password", "Der Server hat den Schlüssel nicht angenommen "
-                                             "(noch nicht hinterlegt?).") from exc
-            raise AuthNeeded("password", "Für diese Anmeldung wird das SSH-Passwort benötigt.") from exc
+                raise AuthNeeded("password", tr("Der Server hat den Schlüssel nicht angenommen "
+                                                "(noch nicht hinterlegt?).")) from exc
+            raise AuthNeeded("password", tr("Für diese Anmeldung wird das SSH-Passwort benötigt.")) from exc
         except (socket.timeout, TimeoutError) as exc:
             client.close()
-            raise SshError(f"Zeitüberschreitung beim Verbinden mit {host}:{port}.") from exc
+            raise SshError(tr("Zeitüberschreitung beim Verbinden mit {0}:{1}.", host, port)) from exc
         except (OSError, paramiko.SSHException) as exc:
             client.close()
-            raise SshError(f"Verbindung zu {host}:{port} fehlgeschlagen: {exc}") from exc
+            raise SshError(tr("Verbindung zu {0}:{1} fehlgeschlagen: {2}", host, port, exc)) from exc
 
         transport = client.get_transport()
         if transport is not None:
@@ -174,7 +175,7 @@ class SshConnection:
     @property
     def transport(self) -> paramiko.Transport:
         if self.client is None or self.client.get_transport() is None:
-            raise SshError("Keine SSH-Verbindung.")
+            raise SshError(tr("Keine SSH-Verbindung."))
         return self.client.get_transport()
 
     def is_alive(self) -> bool:
@@ -222,7 +223,7 @@ class SshConnection:
                     break
                 if not moved:
                     if time.monotonic() > deadline:
-                        raise SshError(f"Zeitüberschreitung nach {int(timeout)} s: {command[:80]}")
+                        raise SshError(tr("Zeitüberschreitung nach {0} s: {1}", int(timeout), command[:80]))
                     time.sleep(0.02)
             rc = chan.recv_exit_status()
             return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -231,7 +232,7 @@ class SshConnection:
 
     def open_sftp(self) -> paramiko.SFTPClient:
         if self.client is None:
-            raise SshError("Keine SSH-Verbindung.")
+            raise SshError(tr("Keine SSH-Verbindung."))
         return self.client.open_sftp()
 
     def open_daemon_channel(self, port: int, timeout: float = 10) -> paramiko.Channel:
@@ -240,7 +241,7 @@ class SshConnection:
             return self.transport.open_channel("direct-tcpip", ("127.0.0.1", int(port)), ("127.0.0.1", 0),
                                                timeout=timeout)
         except paramiko.ChannelException as exc:
-            raise SshError(f"Daemon auf Port {port} nicht erreichbar ({exc.text}).") from exc
+            raise SshError(tr("Daemon auf Port {0} nicht erreichbar ({1}).", port, exc.text)) from exc
 
     def open_shell(self, cols: int, rows: int) -> paramiko.Channel:
         chan = self.transport.open_session(timeout=15)

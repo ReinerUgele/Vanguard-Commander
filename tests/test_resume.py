@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import transfer  # noqa: E402
 from vanguard_commander.backends import BackendError, DaemonBackend, SshBackend  # noqa: E402
 from vanguard_commander.protocol import DaemonError  # noqa: E402

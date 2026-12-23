@@ -15,6 +15,7 @@ import posixpath
 import shlex
 import threading
 
+from .i18n import tr
 from . import protocol
 
 
@@ -25,18 +26,18 @@ class PasteError(Exception):
 def check_paste(sources: list[str], dest: str, move: bool) -> None:
     """Wirft PasteError bei unsinnigen oder gefährlichen Aufträgen."""
     if not sources:
-        raise PasteError("Nichts zum Einfügen.")
+        raise PasteError(tr("Nichts zum Einfügen."))
     if problem := protocol.write_problem(posixpath.join(dest, "x")):
         raise PasteError(problem)
     d = dest.rstrip("/") or "/"
     for src in sources:
         s = src.rstrip("/") or "/"
         if posixpath.dirname(s) == d:
-            raise PasteError(f"„{posixpath.basename(s)}“ liegt schon in {d}.")
+            raise PasteError(tr("„{0}“ liegt schon in {1}.", posixpath.basename(s), d))
         if d == s or d.startswith(s + "/"):
-            raise PasteError(f"„{posixpath.basename(s)}“ kann nicht in sich selbst eingefügt werden.")
+            raise PasteError(tr("„{0}“ kann nicht in sich selbst eingefügt werden.", posixpath.basename(s)))
         if move and (problem := protocol.delete_problem(s)):
-            raise PasteError(problem.replace("gelöscht", "verschoben"))
+            raise PasteError(problem.replace(tr("gelöscht"), tr("verschoben")))
 
 
 def paste_command(sources: list[str], dest: str, move: bool, overwrite: bool, pidfile: str) -> str:
@@ -77,13 +78,13 @@ def paste_job(backend, sources: list[str], dest: str, task, move: bool = False, 
     instant = move and same_filesystem(backend, sources, dest)
     total_kb = 0
     if not instant:
-        task.progress.emit(("text", "Ermittle die Größe …"))
+        task.progress.emit(("text", tr("Ermittle die Größe …")))
         total_kb = _du_kb(backend, sources)
         # bei „ersetzen“ liegt im Ziel evtl. schon etwas – nur den Zuwachs zählen
         base_kb = _du_kb(backend, [t for t in targets]) if not move else 0
         task.progress.emit(("plan", len(sources), total_kb * 1024, 0))
-    verb = "Verschiebe" if move else "Kopiere"
-    task.progress.emit(("file", 1, 1, f"{verb} {len(sources)} Element(e) nach {dest}"))
+    verb = tr("Verschiebe") if move else tr("Kopiere")
+    task.progress.emit(("file", 1, 1, tr("{0} {1} Element(e) nach {2}", verb, len(sources), dest)))
     pidfile = f"/tmp/.vanguard-paste-{os.urandom(4).hex()}.pid"
     out: list[bytes] = []
     stop = threading.Event()

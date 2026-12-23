@@ -11,6 +11,7 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from ..i18n import tr
 from .. import APP_TITLE, paths
 
 
@@ -30,12 +31,12 @@ class Tray(QObject):
         self.icon = QSystemTrayIcon(icon, self)
         self.icon.setToolTip(APP_TITLE)
         self.menu = QMenu()
-        self.menu.addAction("Öffnen", main.show_window)
+        self.menu.addAction(tr("Öffnen"), main.show_window)
         self.menu.addSeparator()
-        self.menu.addAction("🔁 Alles jetzt abgleichen", main.sync_tab.run_all)
-        self.a_pause = self.menu.addAction("⏸ Sync anhalten", self._toggle)
+        self.menu.addAction(tr("🔁 Alles jetzt abgleichen"), main.sync_tab.run_all)
+        self.a_pause = self.menu.addAction(tr("⏸ Sync anhalten"), self._toggle)
         self.menu.addSeparator()
-        self.menu.addAction("Beenden", main.quit_app)
+        self.menu.addAction(tr("Beenden"), main.quit_app)
         self.menu.aboutToShow.connect(self._update)
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
@@ -51,7 +52,7 @@ class Tray(QObject):
         self.main.tabs.setCurrentWidget(self.main.sync_tab)
 
     def _update(self):
-        self.a_pause.setText("▶ Sync fortsetzen" if self.main.sync_tab.halted else "⏸ Sync anhalten (bis zum Fortsetzen)")
+        self.a_pause.setText(tr("▶ Sync fortsetzen") if self.main.sync_tab.halted else tr("⏸ Sync anhalten (bis zum Fortsetzen)"))
 
     def _toggle(self):
         self.main.sync_tab.set_halted(not self.main.sync_tab.halted)

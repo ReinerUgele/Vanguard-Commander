@@ -19,6 +19,8 @@ import re
 import time
 from typing import Any
 
+from .i18n import tr, tr_msg
+
 PROTOCOL = 5
 CHUNK = 1024 * 1024
 MAX_RESPONSE = 64 * 1024 * 1024
@@ -46,7 +48,7 @@ def recv_exact(sock, n: int) -> bytes:
     while len(buf) < n:
         chunk = sock.recv(min(n - len(buf), CHUNK))
         if not chunk:
-            raise DaemonError("Verbindung zum Daemon unerwartet getrennt.")
+            raise DaemonError(tr("Verbindung zum Daemon unerwartet getrennt."))
         buf.extend(chunk)
     return bytes(buf)
 
@@ -59,13 +61,13 @@ def send_frame(sock, obj: dict) -> None:
 def recv_frame(sock) -> dict:
     size = int.from_bytes(recv_exact(sock, 4), "big")
     if size < 2 or size > MAX_RESPONSE:
-        raise DaemonError("Ungültige Antwort vom Daemon (Länge).")
+        raise DaemonError(tr("Ungültige Antwort vom Daemon (Länge)."))
     try:
         obj = json.loads(recv_exact(sock, size).decode("utf-8"))
     except ValueError as exc:
-        raise DaemonError("Ungültige Antwort vom Daemon (JSON).") from exc
+        raise DaemonError(tr("Ungültige Antwort vom Daemon (JSON).")) from exc
     if not isinstance(obj, dict):
-        raise DaemonError("Ungültige Antwort vom Daemon.")
+        raise DaemonError(tr("Ungültige Antwort vom Daemon."))
     return obj
 
 
@@ -78,23 +80,23 @@ def parse_frame(data: bytes) -> dict:
     try:
         obj = json.loads(data.decode("utf-8"))
     except ValueError as exc:
-        raise DaemonError("Ungültige Antwort vom Daemon (JSON).") from exc
+        raise DaemonError(tr("Ungültige Antwort vom Daemon (JSON).")) from exc
     if not isinstance(obj, dict):
-        raise DaemonError("Ungültige Antwort vom Daemon.")
+        raise DaemonError(tr("Ungültige Antwort vom Daemon."))
     return obj
 
 
 def check_signed(env: dict, secret: bytes, nonce: str) -> dict:
     if "payload" not in env or "sig" not in env:
         if env.get("status") == "ERROR":
-            raise DaemonError(str(env.get("error", "Unbekannter Fehler")))
-        raise DaemonError("Unsignierte Antwort vom Daemon verworfen.")
+            raise DaemonError(tr_msg(str(env.get("error", "Unbekannter Fehler"))))
+        raise DaemonError(tr("Unsignierte Antwort vom Daemon verworfen."))
     payload = env["payload"]
     expected = hmac.new(secret, nonce.encode("ascii") + b":" + canonical(payload), hashlib.sha256).hexdigest()
     if not isinstance(env["sig"], str) or not hmac.compare_digest(env["sig"].lower(), expected):
-        raise DaemonError("Sicherheitsfehler: Antwort des Daemons ist nicht korrekt signiert.")
+        raise DaemonError(tr("Sicherheitsfehler: Antwort des Daemons ist nicht korrekt signiert."))
     if payload.get("status") == "ERROR":
-        raise DaemonError(str(payload.get("error", "Unbekannter Fehler")))
+        raise DaemonError(tr_msg(str(payload.get("error", "Unbekannter Fehler"))))
     return payload
 
 
@@ -111,7 +113,7 @@ PROTECTED_WRITE = [re.compile(p) for p in (
 
 def norm_remote(path: str) -> str:
     if not path.startswith("/"):
-        raise ValueError(f"Pfad muss absolut sein: {path}")
+        raise ValueError(tr("Pfad muss absolut sein: {0}", path))
     return "/" if path == "/" else posixpath.normpath(path)
 
 
@@ -119,14 +121,14 @@ def write_problem(path: str) -> str:
     p = norm_remote(path)
     for pat in PROTECTED_WRITE:
         if pat.match(p):
-            return f"{p} ist geschützt und wird nicht verändert."
+            return tr("{0} ist geschützt und wird nicht verändert.", p)
     return ""
 
 
 def delete_problem(path: str) -> str:
     p = norm_remote(path)
     if p == "/" or p.count("/") < 2 or NEVER_DELETE_DEPTH2.match(p):
-        return f"{p} ist ein Systemordner und wird nicht gelöscht."
+        return tr("{0} ist ein Systemordner und wird nicht gelöscht.", p)
     return write_problem(p)
 
 
@@ -135,6 +137,6 @@ def sha256_file(path, cancelled=lambda: False) -> str:
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(CHUNK), b""):
             if cancelled():
-                raise DaemonError("Abgebrochen.")
+                raise DaemonError(tr("Abgebrochen."))
             h.update(chunk)
     return h.hexdigest()

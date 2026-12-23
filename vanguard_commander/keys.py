@@ -14,6 +14,8 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from .i18n import tr
+
 
 class KeyError_(Exception):
     pass
@@ -34,7 +36,7 @@ def generate_ed25519(path: Path, passphrase: str = "") -> str:
     """
     path = Path(path).expanduser()
     if path.exists() or Path(str(path) + ".pub").exists():
-        raise KeyError_(f"Unter {path} liegt bereits ein Schlüssel – er wird nicht überschrieben.")
+        raise KeyError_(tr("Unter {0} liegt bereits ein Schlüssel – er wird nicht überschrieben.", path))
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o700)
@@ -62,7 +64,7 @@ def read_public_line(private_path: Path, passphrase: str = "") -> str:
         if line:
             return line
     if not private_path.exists():
-        raise KeyError_(f"Kein Schlüssel gefunden: {private_path}")
+        raise KeyError_(tr("Kein Schlüssel gefunden: {0}", private_path))
     data = private_path.read_bytes()
     pw = passphrase.encode("utf-8") or None
     try:
@@ -71,7 +73,7 @@ def read_public_line(private_path: Path, passphrase: str = "") -> str:
         try:
             priv = serialization.load_pem_private_key(data, pw)
         except Exception as exc:  # noqa: BLE001
-            raise KeyError_("Schlüssel ist verschlüsselt oder ungültig (Passphrase prüfen).") from exc
+            raise KeyError_(tr("Schlüssel ist verschlüsselt oder ungültig (Passphrase prüfen).")) from exc
     pub = priv.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
     return pub.decode("ascii") + " " + key_comment()
 
@@ -95,11 +97,11 @@ def key_needs_passphrase(private_path: Path) -> bool:
 def fingerprint(pub_line: str) -> str:
     parts = pub_line.strip().split()
     if len(parts) < 2:
-        return "ungültig"
+        return tr("ungültig")
     try:
         raw = base64.b64decode(parts[1])
     except ValueError:
-        return "ungültig"
+        return tr("ungültig")
     return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
 
 
@@ -108,7 +110,7 @@ def describe_key(private_path: Path) -> str:
         line = read_public_line(private_path)
         return f"{Path(private_path).name} ({fingerprint(line)[:19]}…)"
     except Exception:
-        return "kein Schlüssel"
+        return tr("kein Schlüssel")
 
 
 # Wird mit dem Public Key auf stdin ausgeführt – der Schlüssel landet nie in der Befehlszeile.
@@ -128,5 +130,5 @@ def install_public_key(conn, pub_line: str) -> str:
     rc, out, err = conn.exec("sh -c " + shlex.quote(INSTALL_SCRIPT), timeout=30,
                              stdin_data=(pub_line.strip() + "\n").encode())
     if rc != 0:
-        raise KeyError_(f"Schlüssel konnte nicht eingetragen werden: {err.strip() or out.strip()}")
-    return "bereits vorhanden" if "VORHANDEN" in out else "eingetragen"
+        raise KeyError_(tr("Schlüssel konnte nicht eingetragen werden: {0}", err.strip() or out.strip()))
+    return tr("bereits vorhanden") if "VORHANDEN" in out else tr("eingetragen")

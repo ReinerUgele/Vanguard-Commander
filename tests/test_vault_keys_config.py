@@ -17,6 +17,8 @@ os.environ["VANGUARD_CONFIG_DIR"] = tempfile.mkdtemp(prefix="vg-cfg-")
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import config, keys, paths  # noqa: E402
 from vanguard_commander.vault import Vault, VaultError  # noqa: E402
 

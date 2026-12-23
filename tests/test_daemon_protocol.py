@@ -21,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import protocol  # noqa: E402
 from vanguard_commander.backends import BackendError, DaemonBackend  # noqa: E402
 from vanguard_commander.protocol import DaemonError  # noqa: E402

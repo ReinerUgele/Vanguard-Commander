@@ -27,7 +27,21 @@ python -m unittest discover -s tests -v
   `sync/excludes.py`, `sync/sides.py`). A change to the decision logic must go into **both** – the differential tests
   in `tests/test_sync_core.py` fail otherwise. Build the Rust core with `pip install ./rust/vanguard_sync_core`
   (Rust from rustup.rs); `cargo test --no-default-features` tests it without Python.
-* UI texts are currently German. English translations (Qt Linguist) are a welcome contribution.
+* UI texts go through `tr()` and need an English entry – see *Translations* below.
+
+## Translations
+
+The German texts in the code are also the keys: `tr("{0} von {1} laufen", up, total)`. English lives in
+`vanguard_commander/lang/en.py`.
+
+* **New or changed text:** wrap it in `tr(...)`, pass values as arguments (no f-strings inside `tr`) and add the English
+  entry. `python -m unittest tests.test_i18n` reports everything that is missing.
+* **New language:** copy `en.py` (e.g. to `fr.py`), translate the values, add it to `LANGUAGES` and `_catalog()` in
+  `vanguard_commander/i18n.py`. Keep `{0}`, `{1:.1f}` … and never add an apostrophe to texts inside `echo '…'` –
+  they are shell commands.
+* The sync core and the server daemon always write German messages (they are stored in the sync database and compared);
+  `tr_msg()` translates them for display.
+* Try it: `VANGUARD_LANG=en python run_commander.py`
 
 ## License
 

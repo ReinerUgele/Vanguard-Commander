@@ -10,6 +10,7 @@ from datetime import datetime
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QTextEdit, QVBoxLayout, QWidget
 
+from ..i18n import tr
 from .theme import GREEN, GREY, RED, YELLOW, button
 
 
@@ -26,11 +27,11 @@ class LogTab(QWidget):
         v.addWidget(self.view)
         bar = QHBoxLayout()
         self.cmd = QLineEdit()
-        self.cmd.setPlaceholderText("Einzelbefehl über die Verbindung ausführen (für Interaktives: Tab „Terminal“) …")
+        self.cmd.setPlaceholderText(tr("Einzelbefehl über die Verbindung ausführen (für Interaktives: Tab „Terminal“) …"))
         self.cmd.returnPressed.connect(self._run)
         bar.addWidget(self.cmd)
-        bar.addWidget(button("▶ Ausführen", self._run, tip="Befehl ausführen (Enter im Eingabefeld)"))
-        bar.addWidget(button("🧹 Leeren", self.clear, bg="#2c313a", tip="Anzeige leeren (die Logdatei bleibt)"))
+        bar.addWidget(button(tr("▶ Ausführen"), self._run, tip=tr("Befehl ausführen (Enter im Eingabefeld)")))
+        bar.addWidget(button(tr("🧹 Leeren"), self.clear, bg="#2c313a", tip=tr("Anzeige leeren (die Logdatei bleibt)")))
         v.addLayout(bar)
         self._entries: list[tuple[str, str, str, bool]] = []   # (Art, Zeit, Text, Fehler)
 

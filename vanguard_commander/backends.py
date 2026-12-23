@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .i18n import tr
 from . import protocol
 from .transfer import RESUME_MIN, local_part_name, remote_part_name, resume_key
 from .protocol import DaemonError, build_request, check_signed, parse_frame, recv_exact, recv_signed, send_frame
@@ -97,10 +98,10 @@ class ExecResult:
         if self.err.strip():
             parts.append(self.err.rstrip("\n"))
         if self.truncated:
-            parts.append("[Ausgabe gekürzt]")
+            parts.append(tr("[Ausgabe gekürzt]"))
         if self.rc not in (0,):
-            parts.append(f"[Rückgabewert {self.rc}]")
-        return "\n".join(parts) if parts else "(keine Ausgabe)"
+            parts.append(tr("[Rückgabewert {0}]", self.rc))
+        return "\n".join(parts) if parts else tr("(keine Ausgabe)")
 
 
 def _rmdir_empty(backend, paths: list[str]) -> None:
@@ -140,7 +141,7 @@ def check_rename(src: str, dst: str) -> None:
         if problem := protocol.write_problem(p):
             raise BackendError(problem)
     if problem := protocol.delete_problem(src):  # Systemordner nicht wegbenennen
-        raise BackendError(problem.replace("gelöscht", "umbenannt"))
+        raise BackendError(problem.replace(tr("gelöscht"), tr("umbenannt")))
 
 
 # =============================================================================== Daemon
@@ -171,7 +172,7 @@ class DaemonBackend:
             send_frame(ch, hdr)
             return recv_signed(ch, self.secret, hdr["nonce"])
         except (OSError, EOFError) as exc:
-            raise DaemonError(f"Daemon-Verbindung: {exc or 'Zeitüberschreitung'}") from exc
+            raise DaemonError(tr("Daemon-Verbindung: {0}", exc or tr('Zeitüberschreitung'))) from exc
         finally:
             ch.close()
 
@@ -236,7 +237,7 @@ class DaemonBackend:
                     except socket.timeout:
                         continue
                     if not chunk:
-                        raise DaemonError("Live-Ausgabe: Verbindung getrennt.")
+                        raise DaemonError(tr("Live-Ausgabe: Verbindung getrennt."))
                     buf.extend(chunk)
                 out = bytes(buf[:n])
                 del buf[:n]
@@ -273,10 +274,10 @@ class DaemonBackend:
             left = size
             while left > 0:
                 if cancelled():
-                    raise DaemonError("Abgebrochen.")
+                    raise DaemonError(tr("Abgebrochen."))
                 chunk = reader.read(min(protocol.CHUNK, left))
                 if not chunk:
-                    raise DaemonError("Lokale Datei wurde während des Uploads kürzer.")
+                    raise DaemonError(tr("Lokale Datei wurde während des Uploads kürzer."))
                 ch.sendall(chunk)
                 left -= len(chunk)
                 on_bytes(len(chunk))
@@ -333,10 +334,10 @@ class DaemonBackend:
                 left = size - offset
                 while left > 0:
                     if cancelled():
-                        raise DaemonError("Abgebrochen.")
+                        raise DaemonError(tr("Abgebrochen."))
                     chunk = fh.read(min(protocol.CHUNK, left))
                     if not chunk:
-                        raise DaemonError("Lokale Datei wurde während des Uploads kürzer.")
+                        raise DaemonError(tr("Lokale Datei wurde während des Uploads kürzer."))
                     ch.sendall(chunk)
                     h.update(chunk)
                     left -= len(chunk)
@@ -364,7 +365,7 @@ class DaemonBackend:
             meta = recv_signed(ch, self.secret, hdr["nonce"])
             size = int(meta["size"])
             if limit and size > limit:
-                raise BackendError(f"Datei ist zu groß für den Editor ({size // 1024 // 1024} MB).")
+                raise BackendError(tr("Datei ist zu groß für den Editor ({0} MB).", size // 1024 // 1024))
             got = int(meta.get("offset", 0) or 0)
             if offset and (got != offset or (expect and (size, int(meta.get("mtime", -1))) != expect)):
                 raise _Changed()               # Datei auf dem Server hat sich geändert → neu beginnen
@@ -374,7 +375,7 @@ class DaemonBackend:
             left = size - got
             while left > 0:
                 if cancelled():
-                    raise DaemonError("Abgebrochen.")
+                    raise DaemonError(tr("Abgebrochen."))
                 chunk = recv_exact(ch, min(protocol.CHUNK, left))
                 writer.write(chunk)
                 h.update(chunk)
@@ -382,7 +383,7 @@ class DaemonBackend:
                 on_bytes(len(chunk))
             trailer = recv_signed(ch, self.secret, hdr["nonce"])
             if trailer.get("sha256") != h.hexdigest() or not trailer.get("complete", True):
-                raise _BadSum(f"Prüfsumme falsch – {remote} wurde während der Übertragung verändert.")
+                raise _BadSum(tr("Prüfsumme falsch – {0} wurde während der Übertragung verändert.", remote))
             return meta
         finally:
             ch.close()
@@ -495,7 +496,7 @@ class SshBackend:
 
     @property
     def label(self) -> str:
-        return f"Nur SSH ({self.user})"
+        return tr("Nur SSH ({0})", self.user)
 
     def exec(self, cmd: str, timeout: int = 600, as_root: bool = False, sudo_password: str = "",
              cwd: str | None = None, quiet: bool = False) -> ExecResult:
@@ -510,7 +511,7 @@ class SshBackend:
                 cmd = f"sudo -n bash -c {shlex.quote(cmd)}"
         rc, out, err = self.conn.exec(cmd, timeout=timeout, stdin_data=stdin)
         if as_root and rc != 0 and ("a password is required" in err or "incorrect password" in err):
-            err += "\n[Vanguard] sudo-Passwort fehlt oder ist falsch (Einstellungen → Tresor)."
+            err += tr("\n[Vanguard] sudo-Passwort fehlt oder ist falsch (Einstellungen → Tresor).")
         return ExecResult(rc, out, err)
 
     def stream(self, cmd: str, on_data: OnData, cancelled: Cancelled, as_root: bool = False,
@@ -565,7 +566,7 @@ class SshBackend:
                 })
             return entries
         except PermissionError as exc:
-            raise BackendError(f"Keine Leserechte für {path} (im SSH-Modus läuft alles als {self.user}).") from exc
+            raise BackendError(tr("Keine Leserechte für {0} (im SSH-Modus läuft alles als {1}).", path, self.user)) from exc
         finally:
             sftp.close()
 
@@ -684,12 +685,12 @@ class SshBackend:
         try:
             try:
                 sftp.lstat(dst)
-                raise BackendError(f"{posixpath.basename(dst)} existiert bereits.")
+                raise BackendError(tr("{0} existiert bereits.", posixpath.basename(dst)))
             except FileNotFoundError:
                 pass
             sftp.posix_rename(src, dst)
         except PermissionError as exc:
-            raise BackendError(f"Keine Schreibrechte (im SSH-Modus läuft alles als {self.user}).") from exc
+            raise BackendError(tr("Keine Schreibrechte (im SSH-Modus läuft alles als {0}).", self.user)) from exc
         finally:
             sftp.close()
 
@@ -708,7 +709,7 @@ class SshBackend:
             try:
                 while True:
                     if cancelled():
-                        raise BackendError("Abgebrochen.")
+                        raise BackendError(tr("Abgebrochen."))
                     chunk = reader.read(protocol.CHUNK)
                     if not chunk:
                         break
@@ -779,7 +780,7 @@ class SshBackend:
                 src.seek(offset)
                 while True:
                     if cancelled():
-                        raise BackendError("Abgebrochen.")
+                        raise BackendError(tr("Abgebrochen."))
                     chunk = src.read(protocol.CHUNK)
                     if not chunk:
                         break
@@ -856,14 +857,14 @@ class SshBackend:
                 dst.truncate()
                 while True:
                     if cancelled():
-                        raise BackendError("Abgebrochen.")
+                        raise BackendError(tr("Abgebrochen."))
                     chunk = src.read(protocol.CHUNK)
                     if not chunk:
                         break
                     dst.write(chunk)
                     on_bytes(len(chunk))
             if size is not None and part.stat().st_size != size:
-                raise BackendError(f"{remote}: unvollständig übertragen (Datei auf dem Server verändert?).")
+                raise BackendError(tr("{0}: unvollständig übertragen (Datei auf dem Server verändert?).", remote))
             os.replace(part, local)
             if mtime:
                 try:
@@ -891,7 +892,7 @@ class SshBackend:
         sftp = self.conn.open_sftp()
         try:
             if (sftp.stat(remote).st_size or 0) > limit:
-                raise BackendError("Datei ist zu groß für den Editor.")
+                raise BackendError(tr("Datei ist zu groß für den Editor."))
             with sftp.open(remote, "rb") as fh:
                 return fh.read()
         finally:

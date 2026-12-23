@@ -21,14 +21,15 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from .i18n import tr
 from . import paths
 
 _AAD = b"vanguard-vault-v1"
 _FIELDS = ("ssh_password", "sudo_password", "key_passphrase")
 FIELD_LABELS = {
-    "ssh_password": "SSH-Passwort",
-    "sudo_password": "sudo-Passwort",
-    "key_passphrase": "Schlüssel-Passphrase",
+    "ssh_password": tr("SSH-Passwort"),
+    "sudo_password": tr("sudo-Passwort"),
+    "key_passphrase": tr("Schlüssel-Passphrase"),
 }
 
 
@@ -62,7 +63,7 @@ class Vault:
     # --- Anlegen / Öffnen ------------------------------------------------------
     def create(self, master_password: str) -> None:
         if len(master_password) < 8:
-            raise VaultError("Das Master-Passwort muss mindestens 8 Zeichen haben.")
+            raise VaultError(tr("Das Master-Passwort muss mindestens 8 Zeichen haben."))
         self._params = {"n": 2 ** 15, "r": 8, "p": 1, "salt": os.urandom(16)}
         self._key = _derive(master_password, self._params["salt"], 2 ** 15, 8, 1)
         self._data = {"profiles": {}}
@@ -76,12 +77,12 @@ class Vault:
             ct = base64.b64decode(raw["ct"])
             n, r, p = int(raw["n"]), int(raw["r"]), int(raw["p"])
         except (OSError, ValueError, KeyError) as exc:
-            raise VaultError(f"Tresor-Datei ist nicht lesbar: {exc}") from exc
+            raise VaultError(tr("Tresor-Datei ist nicht lesbar: {0}", exc)) from exc
         key = _derive(master_password, salt, n, r, p)
         try:
             plain = AESGCM(key).decrypt(nonce, ct, _AAD)
         except InvalidTag as exc:
-            raise VaultError("Falsches Master-Passwort.") from exc
+            raise VaultError(tr("Falsches Master-Passwort.")) from exc
         self._key = key
         self._params = {"n": n, "r": r, "p": p, "salt": salt}
         self._data = json.loads(plain.decode("utf-8"))
@@ -90,7 +91,7 @@ class Vault:
     def change_password(self, new_password: str) -> None:
         self._require()
         if len(new_password) < 8:
-            raise VaultError("Das Master-Passwort muss mindestens 8 Zeichen haben.")
+            raise VaultError(tr("Das Master-Passwort muss mindestens 8 Zeichen haben."))
         self._params = {"n": 2 ** 15, "r": 8, "p": 1, "salt": os.urandom(16)}
         self._key = _derive(new_password, self._params["salt"], 2 ** 15, 8, 1)
         self.save()
@@ -116,7 +117,7 @@ class Vault:
     def set(self, profile: str, field: str, value: str, *, save: bool = True) -> None:
         self._require()
         if field not in _FIELDS:
-            raise VaultError(f"Unbekanntes Feld: {field}")
+            raise VaultError(tr("Unbekanntes Feld: {0}", field))
         entry = self._data["profiles"].setdefault(profile, {})
         if value:
             entry[field] = value
@@ -140,4 +141,4 @@ class Vault:
 
     def _require(self) -> None:
         if self._key is None:
-            raise VaultError("Der Tresor ist gesperrt.")
+            raise VaultError(tr("Der Tresor ist gesperrt."))

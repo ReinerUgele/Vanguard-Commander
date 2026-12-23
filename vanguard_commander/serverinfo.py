@@ -10,6 +10,8 @@ import re
 import shlex
 from datetime import datetime, timezone
 
+from .i18n import tr
+
 # ============================================================================ Server-Status
 # Nur lesende Befehle, laufen auch ohne root. CPU-Last ergibt sich aus der Differenz zweier Abfragen.
 STATUS_CMD = ("head -n1 /proc/stat; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; "
@@ -112,18 +114,18 @@ def container_state(row: dict) -> tuple[str, str]:
     st, text = row.get("state", "").lower(), row.get("status", "")
     low = text.lower()
     if st == "restarting" or low.startswith("restarting"):
-        return f"startet ständig neu – {text}", "crit"
+        return tr("startet ständig neu – {0}", text), "crit"
     if "(unhealthy)" in low:
-        return f"läuft, meldet Fehler – {text}", "crit"
+        return tr("läuft, meldet Fehler – {0}", text), "crit"
     if st == "paused" or "(paused)" in low:
-        return f"pausiert – {text}", "warn"
+        return tr("pausiert – {0}", text), "warn"
     if "health: starting" in low:
         return text, "warn"
     if st == "running" or low.startswith("up"):
         return text, "ok"
     m = re.match(r"exited \((\d+)\)", low)
     if m and m[1] not in ("0", "137", "143"):          # 137/143 = gestoppt (SIGKILL/SIGTERM), kein Fehler
-        return f"mit Fehler {m[1]} beendet – {text}", "crit"
+        return tr("mit Fehler {0} beendet – {1}", m[1], text), "crit"
     if st == "dead":
         return text or "dead", "crit"
     return text or st, "off"
@@ -155,38 +157,38 @@ def container_details(out: str, show_secrets: bool = False) -> list[tuple[str, l
             return ""
         try:                                              # Docker liefert UTC → Ortszeit
             t = datetime.strptime(x[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-            return t.astimezone().strftime("%d.%m.%Y %H:%M:%S") if x.endswith("Z") else x[:19].replace("T", " ")
+            return t.astimezone().strftime(tr("%d.%m.%Y %H:%M:%S")) if x.endswith("Z") else x[:19].replace("T", " ")
         except (ValueError, OSError):
             return x[:19].replace("T", " ")
 
     pol = host.get("RestartPolicy") or {}
-    names = {"no": "nein", "": "nein", "always": "immer", "unless-stopped": "ja, außer von Hand gestoppt",
-             "on-failure": "nur bei Fehler"}
-    general = [("Zustand", str(st.get("Status", ""))), ("Gestartet", when(st.get("StartedAt"))),
-               ("Beendet", when(st.get("FinishedAt"))),
-               ("Rückgabewert", str(st.get("ExitCode", "")) + (" (Speicher ausgegangen)" if st.get("OOMKilled") else "")),
-               ("Neustarts bisher", str(d.get("RestartCount", 0))), ("Fehler", str(st.get("Error") or "")),
-               ("Startet von selbst", names.get(pol.get("Name", ""), str(pol.get("Name")))),
-               ("Image", str(cfg.get("Image", ""))), ("Erstellt", when(d.get("Created"))),
-               ("Befehl", " ".join([*(cfg.get("Entrypoint") or []), *(cfg.get("Cmd") or [])])),
-               ("Speichergrenze", f"{host['Memory'] // 1024 ** 2} MB" if host.get("Memory") else "keine"),
-               ("Volle Rechte (privileged)", "ja" if host.get("Privileged") else "")]
+    names = {"no": tr("nein"), "": tr("nein"), "always": tr("immer"), "unless-stopped": tr("ja, außer von Hand gestoppt"),
+             "on-failure": tr("nur bei Fehler")}
+    general = [(tr("Zustand"), str(st.get("Status", ""))), (tr("Gestartet"), when(st.get("StartedAt"))),
+               (tr("Beendet"), when(st.get("FinishedAt"))),
+               (tr("Rückgabewert"), str(st.get("ExitCode", "")) + (tr(" (Speicher ausgegangen)") if st.get("OOMKilled") else "")),
+               (tr("Neustarts bisher"), str(d.get("RestartCount", 0))), (tr("Fehler"), str(st.get("Error") or "")),
+               (tr("Startet von selbst"), names.get(pol.get("Name", ""), str(pol.get("Name")))),
+               ("Image", str(cfg.get("Image", ""))), (tr("Erstellt"), when(d.get("Created"))),
+               (tr("Befehl"), " ".join([*(cfg.get("Entrypoint") or []), *(cfg.get("Cmd") or [])])),
+               (tr("Speichergrenze"), f"{host['Memory'] // 1024 ** 2} MB" if host.get("Memory") else tr("keine")),
+               (tr("Volle Rechte (privileged)"), tr("ja") if host.get("Privileged") else "")]
     health = st.get("Health") or {}
     if health:
         log = (health.get("Log") or [{}])[-1]
-        general.insert(1, ("Gesundheitsprüfung", f"{health.get('Status', '')} – {str(log.get('Output', '')).strip()[:300]}"))
+        general.insert(1, (tr("Gesundheitsprüfung"), f"{health.get('Status', '')} – {str(log.get('Output', '')).strip()[:300]}"))
     nets = [(n, ", ".join(x for x in ((v or {}).get("IPAddress"), (v or {}).get("GlobalIPv6Address")) if x) or "–")
             for n, v in ((d.get("NetworkSettings") or {}).get("Networks") or {}).items()]
-    ports = [(k, ", ".join(sorted({f"{b.get('HostIp') or '*'}:{b.get('HostPort')}" for b in v or []})) or "nur intern")
+    ports = [(k, ", ".join(sorted({f"{b.get('HostIp') or '*'}:{b.get('HostPort')}" for b in v or []})) or tr("nur intern"))
              for k, v in ((d.get("NetworkSettings") or {}).get("Ports") or {}).items()]
     mounts = [(m.get("Destination", ""), f"{m.get('Name') or m.get('Source', '')} ({m.get('Type', '')}"
-               + ("" if m.get("RW", True) else ", nur lesen") + ")") for m in d.get("Mounts") or []]
+               + ("" if m.get("RW", True) else tr(", nur lesen")) + ")") for m in d.get("Mounts") or []]
     env = []
     for e in cfg.get("Env") or []:
         k, _, val = e.partition("=")
         env.append((k, val if show_secrets or not SECRET_KEY.search(k) or not val else "••••••"))
-    out_ = [("Allgemein", [(k, v) for k, v in general if v]), ("Netzwerke", nets), ("Ports", ports),
-            ("Ordner und Volumes", mounts), ("Umgebungsvariablen", env)]
+    out_ = [(tr("Allgemein"), [(k, v) for k, v in general if v]), (tr("Netzwerke"), nets), ("Ports", ports),
+            (tr("Ordner und Volumes"), mounts), (tr("Umgebungsvariablen"), env)]
     return [(t, r) for t, r in out_ if r]
 
 
@@ -196,14 +198,14 @@ _DC = (DOCKER_PATH + 'if docker compose version >/dev/null 2>&1; then DC="docker
 # {f} = Projekt und Dateien, {s} = einzelner Dienst (leer = alle)
 COMPOSE_ACTIONS = {
     # Schlägt das Laden eines Images fehl (selbst gebaut, Registry gerade weg), werden die übrigen trotzdem aktualisiert
-    "update": ("Aktualisieren", "$DC {f} pull --ignore-pull-failures {s}; $DC {f} up -d {s}"),
-    "up": ("Starten", "$DC {f} up -d {s}"),
-    "build": ("Neu bauen und starten", "$DC {f} up -d --build {s}"),
-    "stop": ("Stoppen", "$DC {f} stop {s}"),
-    "restart": ("Neustarten", "$DC {f} restart {s}"),
-    "down": ("Stoppen und entfernen", "$DC {f} down"),
+    "update": (tr("Aktualisieren"), "$DC {f} pull --ignore-pull-failures {s}; $DC {f} up -d {s}"),
+    "up": (tr("Starten"), "$DC {f} up -d {s}"),
+    "build": (tr("Neu bauen und starten"), "$DC {f} up -d --build {s}"),
+    "stop": (tr("Stoppen"), "$DC {f} stop {s}"),
+    "restart": (tr("Neustarten"), "$DC {f} restart {s}"),
+    "down": (tr("Stoppen und entfernen"), "$DC {f} down"),
     "logs_f": ("Logs", "$DC {f} logs -f --tail 200 --no-color {s}"),
-    "check": ("Datei prüfen", "$DC {f} config -q && echo 'Die Compose-Datei ist in Ordnung.'"),
+    "check": (tr("Datei prüfen"), tr("$DC {f} config -q && echo 'Die Compose-Datei ist in Ordnung.'")),
 }
 COMPOSE_WITHOUT_FILE = ("stop", "restart", "down", "logs_f")      # gehen auch, wenn die Compose-Datei fehlt
 
@@ -215,11 +217,11 @@ def compose_command(project: dict, action: str, service: str = "") -> str:
     sonst legt „up“ ein **zweites** Projekt neben dem laufenden an (docker compose -p anderer-name …)."""
     files = project.get("files") or []
     if action not in COMPOSE_ACTIONS:
-        raise ValueError("Unbekannte Compose-Aktion")
+        raise ValueError(tr("Unbekannte Compose-Aktion"))
     running, name = project.get("running"), project.get("name", "")
     if project.get("missing") or not files:
         if action not in COMPOSE_WITHOUT_FILE or not running:
-            raise ValueError("Die Compose-Datei dieses Projekts gibt es auf dem Server nicht (mehr).")
+            raise ValueError(tr("Die Compose-Datei dieses Projekts gibt es auf dem Server nicht (mehr)."))
         return (_DC + "cd / && " + COMPOSE_ACTIONS[action][1].format(f=f"-p {shlex.quote(name)}",
                                                                      s=shlex.quote(service) if service else "")).strip()
     folder = posixpath.dirname(files[0]) or "/"
@@ -342,18 +344,18 @@ def parse_services(out: str) -> list[dict]:
 def service_state(u: dict) -> tuple[str, str]:
     a, sub = u["active"], u["sub"]
     if a == "failed":
-        return "fehlgeschlagen" + (f" ({u['result']})" if u["result"] not in ("", "success") else ""), "crit"
+        return tr("fehlgeschlagen") + (f" ({u['result']})" if u["result"] not in ("", "success") else ""), "crit"
     if sub == "auto-restart":
-        return "startet ständig neu", "crit"
+        return tr("startet ständig neu"), "crit"
     if a == "active":
-        return {"running": "läuft", "exited": "erledigt", "waiting": "wartet", "listening": "lauscht"}.get(sub, sub), "ok"
+        return {"running": tr("läuft"), "exited": tr("erledigt"), "waiting": tr("wartet"), "listening": tr("lauscht")}.get(sub, sub), "ok"
     if a in ("activating", "deactivating", "reloading"):
-        return {"activating": "startet …", "deactivating": "stoppt …", "reloading": "lädt neu …"}[a], "warn"
-    return "aus", "off"
+        return {"activating": tr("startet …"), "deactivating": tr("stoppt …"), "reloading": tr("lädt neu …")}[a], "warn"
+    return tr("aus"), "off"
 
 
-ENABLED_TEXT = {"enabled": "ja", "enabled-runtime": "ja (bis Neustart)", "disabled": "nein", "static": "bei Bedarf",
-                "indirect": "bei Bedarf", "generated": "erzeugt", "transient": "vorübergehend", "": ""}
+ENABLED_TEXT = {"enabled": tr("ja"), "enabled-runtime": tr("ja (bis Neustart)"), "disabled": tr("nein"), "static": tr("bei Bedarf"),
+                "indirect": tr("bei Bedarf"), "generated": tr("erzeugt"), "transient": tr("vorübergehend"), "": ""}
 # Ohne diese Dienste kommst du nicht mehr auf den Server
 CRITICAL_UNITS = ("ssh.service", "sshd.service", "dropbear.service", "networking.service", "NetworkManager.service",
                   "systemd-networkd.service", "systemd-logind.service", "dbus.service", "wpa_supplicant.service")
@@ -361,14 +363,14 @@ CRITICAL_UNITS = ("ssh.service", "sshd.service", "dropbear.service", "networking
 
 def service_command(unit: str, verb: str, user: bool = False) -> str:
     if not UNIT_RE.match(unit) or verb not in ("start", "stop", "restart", "enable", "disable", "status", "reset-failed"):
-        raise ValueError("Unbekannter Dienst oder unbekannte Aktion")
+        raise ValueError(tr("Unbekannter Dienst oder unbekannte Aktion"))
     base = (USER_ENV + "systemctl --user") if user else "systemctl"
     return f"{base} {verb} --no-pager -- {shlex.quote(unit)}"
 
 
 def service_log_command(unit: str, user: bool = False, lines: int = 200) -> str:
     if not UNIT_RE.match(unit):
-        raise ValueError("Unbekannter Dienst")
+        raise ValueError(tr("Unbekannter Dienst"))
     if user:
         return f"{USER_ENV}journalctl --user-unit {shlex.quote(unit)} -n {int(lines)} -f --no-pager"
     return f"journalctl -u {shlex.quote(unit)} -n {int(lines)} -f --no-pager"

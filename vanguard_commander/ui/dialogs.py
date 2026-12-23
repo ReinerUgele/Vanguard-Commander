@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
+from ..i18n import tr
 from ..transfer import fmt_duration
 from .theme import button_style, fmt_bytes
 
@@ -29,7 +30,7 @@ class PasswordDialog(QDialog):
         self.edit = QLineEdit()
         self.edit.setEchoMode(QLineEdit.EchoMode.Password)
         lay.addWidget(self.edit)
-        self.store = QCheckBox("Im verschlüsselten Tresor speichern (Master-Passwort)")
+        self.store = QCheckBox(tr("Im verschlüsselten Tresor speichern (Master-Passwort)"))
         self.store.setChecked(store_default)
         self.store.setVisible(offer_store)
         lay.addWidget(self.store)
@@ -51,15 +52,15 @@ class MasterPasswordDialog(QDialog):
     def __init__(self, parent, create: bool, error: str = "", offer_remember: bool = True):
         super().__init__(parent)
         self.create = create
-        self.setWindowTitle("🔐 Tresor anlegen" if create else "🔐 Tresor entsperren")
+        self.setWindowTitle(tr("🔐 Tresor anlegen") if create else tr("🔐 Tresor entsperren"))
         self.setMinimumWidth(440)
         lay = QVBoxLayout(self)
         text = (
-            "Passwörter (z. B. sudo) werden verschlüsselt gespeichert. Lege dafür ein Master-Passwort fest "
-            "(mindestens 8 Zeichen). Es wird nirgends gespeichert – wenn du es vergisst, sind nur die "
-            "gespeicherten Passwörter weg, nicht die Profile."
+            tr("Passwörter (z. B. sudo) werden verschlüsselt gespeichert. Lege dafür ein Master-Passwort fest "
+               "(mindestens 8 Zeichen). Es wird nirgends gespeichert – wenn du es vergisst, sind nur die "
+               "gespeicherten Passwörter weg, nicht die Profile.")
             if create else
-            "Master-Passwort für den Tresor eingeben. Der Tresor bleibt bis zum Programmende entsperrt."
+            tr("Master-Passwort für den Tresor eingeben. Der Tresor bleibt bis zum Programmende entsperrt.")
         )
         lbl = QLabel(text)
         lbl.setWordWrap(True)
@@ -67,16 +68,16 @@ class MasterPasswordDialog(QDialog):
         form = QFormLayout()
         self.pw1 = QLineEdit()
         self.pw1.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Master-Passwort:", self.pw1)
+        form.addRow(tr("Master-Passwort:"), self.pw1)
         self.pw2 = QLineEdit()
         self.pw2.setEchoMode(QLineEdit.EchoMode.Password)
         if create:
-            form.addRow("Wiederholen:", self.pw2)
+            form.addRow(tr("Wiederholen:"), self.pw2)
         lay.addLayout(form)
         from .. import remember
-        self.remember = QCheckBox(f"Auf diesem Rechner merken – {remember.method()}")
-        self.remember.setToolTip("Der Tresor öffnet sich dann automatisch, solange du an diesem Rechner mit "
-                                 "deinem Benutzerkonto angemeldet bist. Abschalten: Einstellungen → Tresor.")
+        self.remember = QCheckBox(tr("Auf diesem Rechner merken – {0}", remember.method()))
+        self.remember.setToolTip(tr("Der Tresor öffnet sich dann automatisch, solange du an diesem Rechner mit "
+                                    "deinem Benutzerkonto angemeldet bist. Abschalten: Einstellungen → Tresor."))
         self.remember.setVisible(offer_remember and remember.available())
         lay.addWidget(self.remember)
         self.err = QLabel(error)
@@ -91,10 +92,10 @@ class MasterPasswordDialog(QDialog):
     def _check(self):
         if self.create:
             if len(self.pw1.text()) < 8:
-                self.err.setText("Mindestens 8 Zeichen.")
+                self.err.setText(tr("Mindestens 8 Zeichen."))
                 return
             if self.pw1.text() != self.pw2.text():
-                self.err.setText("Die beiden Eingaben stimmen nicht überein.")
+                self.err.setText(tr("Die beiden Eingaben stimmen nicht überein."))
                 return
         if not self.pw1.text():
             return
@@ -109,14 +110,14 @@ class MasterPasswordDialog(QDialog):
 
 def confirm_host_key(parent, exc) -> bool:
     msg = (
-        f"Der Server <b>{exc.host}</b> ist noch nicht bekannt.<br><br>"
-        f"Schlüsseltyp: {exc.key_type}<br>"
-        f"Fingerabdruck: <code>{exc.fingerprint}</code><br><br>"
-        "Vergleiche den Fingerabdruck am besten direkt auf dem Server mit<br>"
-        "<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code><br><br>"
-        "Server vertrauen und Schlüssel merken?"
+        tr("Der Server <b>{0}</b> ist noch nicht bekannt.<br><br>"
+           "Schlüsseltyp: {1}<br>"
+           "Fingerabdruck: <code>{2}</code><br><br>"
+           "Vergleiche den Fingerabdruck am besten direkt auf dem Server mit<br>"
+           "<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code><br><br>"
+           "Server vertrauen und Schlüssel merken?", exc.host, exc.key_type, exc.fingerprint)
     )
-    box = QMessageBox(QMessageBox.Icon.Question, "Neuer Server", msg,
+    box = QMessageBox(QMessageBox.Icon.Question, tr("Neuer Server"), msg,
                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
     box.setTextFormat(Qt.TextFormat.RichText)
     return box.exec() == QMessageBox.StandardButton.Yes
@@ -129,12 +130,12 @@ class FileEditorDialog(QDialog):
         self.resize(980, 700)
         vbox = QVBoxLayout(self)
         hdr = QHBoxLayout()
-        hdr.addWidget(QLabel(f"<b>Datei:</b> <span style='color:#61afef;'>{filename}</span>"))
+        hdr.addWidget(QLabel(tr("<b>Datei:</b> <span style='color:#61afef;'>{0}</span>", filename)))
         if info_text:
             hdr.addWidget(QLabel(f"<span style='color:#5c6370;'>({info_text})</span>"))
         hdr.addStretch()
-        for text, slot in (("↩️ Rückgängig", lambda: self.editor.undo()), ("↪️ Wiederholen", lambda: self.editor.redo()),
-                           ("🔍 Suchen (Strg+F)", self._toggle_search)):
+        for text, slot in ((tr("↩️ Rückgängig"), lambda: self.editor.undo()), (tr("↪️ Wiederholen"), lambda: self.editor.redo()),
+                           (tr("🔍 Suchen (Strg+F)"), self._toggle_search)):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, s=slot: s())
             hdr.addWidget(b)
@@ -143,11 +144,11 @@ class FileEditorDialog(QDialog):
         self.search_bar = QWidget()
         s = QHBoxLayout(self.search_bar)
         s.setContentsMargins(0, 0, 0, 0)
-        s.addWidget(QLabel("Suchen:"))
+        s.addWidget(QLabel(tr("Suchen:")))
         self.search_in = QLineEdit()
         self.search_in.returnPressed.connect(self._find_next)
         s.addWidget(self.search_in)
-        for text, slot in (("Weiter ➔", self._find_next), ("⬅ Zurück", self._find_prev)):
+        for text, slot in ((tr("Weiter ➔"), self._find_next), (tr("⬅ Zurück"), self._find_prev)):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, f=slot: f())
             s.addWidget(b)
@@ -167,10 +168,10 @@ class FileEditorDialog(QDialog):
 
         bar = QHBoxLayout()
         bar.addStretch()
-        save = QPushButton("💾 Speichern (Strg+S)")
+        save = QPushButton(tr("💾 Speichern (Strg+S)"))
         save.setStyleSheet(button_style("#2e7d32"))
         save.clicked.connect(self.accept)
-        cancel = QPushButton("Abbrechen")
+        cancel = QPushButton(tr("Abbrechen"))
         cancel.clicked.connect(self.reject)
         bar.addWidget(save)
         bar.addWidget(cancel)
@@ -180,7 +181,7 @@ class FileEditorDialog(QDialog):
 
     def reject(self):
         if self.editor.document().isModified():
-            if QMessageBox.question(self, "Änderungen verwerfen?", "Die Änderungen wurden nicht gespeichert. Verwerfen?") \
+            if QMessageBox.question(self, tr("Änderungen verwerfen?"), tr("Die Änderungen wurden nicht gespeichert. Verwerfen?")) \
                     != QMessageBox.StandardButton.Yes:
                 return
         super().reject()
@@ -202,7 +203,7 @@ class FileEditorDialog(QDialog):
         cur.movePosition(cur.MoveOperation.End if backward else cur.MoveOperation.Start)
         self.editor.setTextCursor(cur)
         found = self.editor.find(text, flags)
-        self.search_stat.setText("Von vorne gesucht" if found else "Keine Treffer")
+        self.search_stat.setText(tr("Von vorne gesucht") if found else tr("Keine Treffer"))
 
     def _find_next(self):
         self._find(False)
@@ -223,7 +224,7 @@ class TransferDialog(QDialog):
         self.setFixedWidth(620)
         self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         v = QVBoxLayout(self)
-        self.lbl = QLabel("Bereite vor …")
+        self.lbl = QLabel(tr("Bereite vor …"))
         v.addWidget(self.lbl)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -231,13 +232,13 @@ class TransferDialog(QDialog):
         self.stats = QLabel("")
         v.addWidget(self.stats)
         row = QHBoxLayout()
-        self.btn_min = QPushButton("🗕 Minimieren")
-        self.btn_min.setToolTip("Den Commander in die Taskleiste legen – die Übertragung läuft weiter.\n"
-                                "Der Fortschritt steht im Titel des Taskleisten-Eintrags, am Ende blinkt er.")
+        self.btn_min = QPushButton(tr("🗕 Minimieren"))
+        self.btn_min.setToolTip(tr("Den Commander in die Taskleiste legen – die Übertragung läuft weiter.\n"
+                                   "Der Fortschritt steht im Titel des Taskleisten-Eintrags, am Ende blinkt er."))
         self.btn_min.clicked.connect(self.minimize_app)
         row.addWidget(self.btn_min)
         row.addStretch()
-        self.btn_cancel = QPushButton("Abbrechen")
+        self.btn_cancel = QPushButton(tr("Abbrechen"))
         self.btn_cancel.clicked.connect(self.request_cancel)
         row.addWidget(self.btn_cancel)
         v.addLayout(row)
@@ -259,8 +260,8 @@ class TransferDialog(QDialog):
             return
         self._cancelling = True
         self.btn_cancel.setEnabled(False)
-        self.btn_cancel.setText("Breche ab …")
-        self.lbl.setText("Breche ab …")
+        self.btn_cancel.setText(tr("Breche ab …"))
+        self.lbl.setText(tr("Breche ab …"))
         self.cancel_requested.emit()
 
     def reject(self) -> None:
@@ -318,9 +319,9 @@ class TransferDialog(QDialog):
             _, files, total, skipped = info
             if self.bar.maximum() == 0 and total > 0:
                 self.bar.setRange(0, 1000)           # Größe bekannt: vom „läuft“-Balken auf Prozent
-            self._plan = f"{files} Datei(en), {fmt_bytes(total)}"
+            self._plan = tr("{0} Datei(en), {1}", files, fmt_bytes(total))
             if skipped:
-                self._plan += f" · {skipped} übersprungen (schon vorhanden)"
+                self._plan += tr(" · {0} übersprungen (schon vorhanden)", skipped)
             self.lbl.setText(self._plan)
         elif kind == "file":
             _, idx, count, name = info
@@ -337,10 +338,10 @@ class TransferDialog(QDialog):
             speed = self._speed(now)
             parts = [f"{fmt_bytes(done)} / {fmt_bytes(total)}", f"{fmt_bytes(speed)}/s"]
             if speed > 0 and total > done:
-                parts.append(f"noch ca. {fmt_duration((total - done) / speed)}")
-            parts.append(f"läuft seit {fmt_duration(now - self._t0)}")
+                parts.append(tr("noch ca. {0}", fmt_duration((total - done) / speed)))
+            parts.append(tr("läuft seit {0}", fmt_duration(now - self._t0)))
             if self._resumed:
-                parts.append(f"{fmt_bytes(self._resumed)} fortgesetzt")
+                parts.append(tr("{0} fortgesetzt", fmt_bytes(self._resumed)))
             self.stats.setText(" · ".join(parts))
             if self._plan:
                 self.stats.setToolTip(self._plan)

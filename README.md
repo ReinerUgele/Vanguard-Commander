@@ -17,15 +17,16 @@ Docker & Docker Compose, systemd services, live logs, firewall and real SSH term
 No web panel to expose, no agent to install by hand: Vanguard Commander connects via SSH and, if Docker is
 available, deploys a small signed helper daemon on the server automatically. Without Docker it works over plain SSH.
 
-> **Beta.** The user interface is currently **German**; an English translation is planned (help welcome!).
+> **Beta.** The user interface is available in **English and German** (follows your system, switchable under
+> *Settings → General*). More languages are welcome – see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Screenshots
 
 | Files | Docker & Compose | Terminal |
 |---|---|---|
-| ![Files](docs/screenshots/files.png) | ![Docker](docs/screenshots/docker.png) | ![Terminal](docs/screenshots/terminal.png) |
+| ![Files](docs/screenshots/files.png) | ![Docker](docs/screenshots/en/docker.png) | ![Terminal](docs/screenshots/terminal.png) |
 | **Sync & backups** | **Services** | **Firewall** |
-| ![Sync](docs/screenshots/sync.png) | ![Services](docs/screenshots/services.png) | ![Firewall](docs/screenshots/firewall.png) |
+| ![Sync](docs/screenshots/en/sync.png) | ![Services](docs/screenshots/en/services.png) | ![Firewall](docs/screenshots/firewall.png) |
 
 ## Features
 
@@ -61,6 +62,7 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   28 ready-made presets (system, maintenance, Docker, network, security)
 * **UFW firewall** tab, **encrypted password vault** (AES-256-GCM) with optional "remember on this computer"
 * **Privacy mode** 🕶️ (Ctrl+Shift+P) – hides server names, IPs, user names and local paths, ready for screenshots
+* **English and German** user interface
 * Keyboard driven – press **F1** for all shortcuts
 
 ## Download
@@ -114,7 +116,7 @@ The folder-sync decisions (exclusions, local listing, SHA-256, per-file decision
 sure both always give the same result. The build scripts and GitHub Actions compile the Rust core automatically.
 
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.6.0-beta1`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.6.0-beta2`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

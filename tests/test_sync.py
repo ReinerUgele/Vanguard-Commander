@@ -20,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander.sync import LocalSide, PairConfig, RemoteSide, StateDB, SyncEngine, conflict_name  # noqa: E402
 from vanguard_commander.sync.sides import excluded  # noqa: E402
 

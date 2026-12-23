@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import search
 
 

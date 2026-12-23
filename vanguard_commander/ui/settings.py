@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..i18n import LANGUAGES, language, system_language, tr
 from .. import autostart, keys, paths, remember
 from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile, rename_profile_in_pairs
 from ..vault import FIELD_LABELS, VaultError
@@ -25,7 +26,7 @@ class SettingsDialog(QDialog):
     def __init__(self, main):
         super().__init__(main)
         self.main = main
-        self.setWindowTitle("⚙️ Einstellungen")
+        self.setWindowTitle(tr("⚙️ Einstellungen"))
         self.resize(960, 760)
         self.data = copy.deepcopy(main.config.data)
         self.renames: list[tuple[str, str]] = []
@@ -33,18 +34,18 @@ class SettingsDialog(QDialog):
         self.current: str | None = None
         lay = QVBoxLayout(self)
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._profiles_tab(), "🌐 Profile")
-        self.tabs.addTab(self._commands_tab(), "⚡ Eigene Befehle")
-        self.tabs.addTab(self._vault_tab(), "🔐 Tresor")
-        self.tabs.addTab(self._general_tab(), "🛠 Allgemein")
+        self.tabs.addTab(self._profiles_tab(), tr("🌐 Profile"))
+        self.tabs.addTab(self._commands_tab(), tr("⚡ Eigene Befehle"))
+        self.tabs.addTab(self._vault_tab(), tr("🔐 Tresor"))
+        self.tabs.addTab(self._general_tab(), tr("🛠 Allgemein"))
         lay.addWidget(self.tabs)
         bar = QHBoxLayout()
-        bar.addWidget(QLabel(f"<span style='color:{GREY};'>Ablage: {paths.config_dir()}</span>"))
+        bar.addWidget(QLabel(tr("<span style='color:{0};'>Ablage: {1}</span>", GREY, paths.config_dir())))
         bar.addStretch()
-        save = QPushButton("💾 Speichern")
+        save = QPushButton(tr("💾 Speichern"))
         save.setStyleSheet(button_style("#2e7d32"))
         save.clicked.connect(self._save)
-        cancel = QPushButton("Abbrechen")
+        cancel = QPushButton(tr("Abbrechen"))
         cancel.clicked.connect(self.reject)
         bar.addWidget(save)
         bar.addWidget(cancel)
@@ -75,14 +76,14 @@ class SettingsDialog(QDialog):
         self.plist.currentTextChanged.connect(self._select)
         left.addWidget(self.plist)
         row = QHBoxLayout()
-        new_btn = button("➕ Neu", None, tip="Neues Profil anlegen – mit Vorlage für Linux-Server oder NAS-Geräte")
+        new_btn = button(tr("➕ Neu"), None, tip=tr("Neues Profil anlegen – mit Vorlage für Linux-Server oder NAS-Geräte"))
         new_menu = QMenu(new_btn)
         for label, pname, values, hint in DEVICE_TEMPLATES:
             new_menu.addAction(label, lambda n=pname, v=values, h=hint: self._add(n, v, h))
         new_btn.setMenu(new_menu)
         row.addWidget(new_btn)
-        row.addWidget(button("⧉ Kopie", self._duplicate, tip="Gewähltes Profil kopieren"))
-        row.addWidget(button("🗑️", self._delete, bg="#5a1e1e", tip="Gewähltes Profil löschen"))
+        row.addWidget(button(tr("⧉ Kopie"), self._duplicate, tip=tr("Gewähltes Profil kopieren")))
+        row.addWidget(button("🗑️", self._delete, bg="#5a1e1e", tip=tr("Gewähltes Profil löschen")))
         left.addLayout(row)
         h.addLayout(left)
 
@@ -91,27 +92,27 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         self.f_name = QLineEdit()
         self.f_host = QLineEdit()
-        self.f_host.setPlaceholderText("z. B. 192.168.1.50 oder server.example.org")
+        self.f_host.setPlaceholderText(tr("z. B. 192.168.1.50 oder server.example.org"))
         self.f_port = QSpinBox()
         self.f_port.setRange(1, 65535)
         self.f_user = QLineEdit()
-        self.f_user.setPlaceholderText("z. B. dein Linux-Benutzer · WD My Cloud: sshd")
-        self.f_user.setToolTip("Der Benutzer, mit dem sich SSH anmeldet – wie bei ssh benutzer@host.\n\n"
-                               "• Linux-Server: dein Benutzer mit sudo-Rechten\n"
-                               "• WD My Cloud: immer „sshd“ (nicht der Dashboard-Name)\n"
-                               "• Synology: ein DSM-Konto aus der Gruppe „administrators“\n\n"
-                               "Tipp: „➕ Neu“ bietet Vorlagen mit passenden Einstellungen.")
-        form.addRow("Profilname:", self.f_name)
+        self.f_user.setPlaceholderText(tr("z. B. dein Linux-Benutzer · WD My Cloud: sshd"))
+        self.f_user.setToolTip(tr("Der Benutzer, mit dem sich SSH anmeldet – wie bei ssh benutzer@host.\n\n"
+                                  "• Linux-Server: dein Benutzer mit sudo-Rechten\n"
+                                  "• WD My Cloud: immer „sshd“ (nicht der Dashboard-Name)\n"
+                                  "• Synology: ein DSM-Konto aus der Gruppe „administrators“\n\n"
+                                  "Tipp: „➕ Neu“ bietet Vorlagen mit passenden Einstellungen."))
+        form.addRow(tr("Profilname:"), self.f_name)
         form.addRow("Host / IP:", self.f_host)
-        form.addRow("SSH-Port:", self.f_port)
-        form.addRow("SSH-Benutzer:", self.f_user)
+        form.addRow(tr("SSH-Port:"), self.f_port)
+        form.addRow(tr("SSH-Benutzer:"), self.f_user)
         right.addLayout(form)
 
-        auth = QGroupBox("Anmeldung")
+        auth = QGroupBox(tr("Anmeldung"))
         af = QFormLayout(auth)
         self.f_auth = QComboBox()
-        self.f_auth.addItems(["SSH-Schlüssel (empfohlen, kein Passwort nötig)", "Passwort"])
-        af.addRow("Verfahren:", self.f_auth)
+        self.f_auth.addItems([tr("SSH-Schlüssel (empfohlen, kein Passwort nötig)"), tr("Passwort")])
+        af.addRow(tr("Verfahren:"), self.f_auth)
         krow = QHBoxLayout()
         self.f_key = QLineEdit()
         self.f_key.setPlaceholderText(str(paths.default_key_path()))
@@ -121,42 +122,42 @@ class SettingsDialog(QDialog):
         browse.setFixedWidth(30)
         browse.clicked.connect(self._browse_key)
         krow.addWidget(browse)
-        af.addRow("Schlüssel-Datei:", krow)
+        af.addRow(tr("Schlüssel-Datei:"), krow)
         self.key_info = QLabel("")
         af.addRow("", self.key_info)
         kbtn = QHBoxLayout()
-        kbtn.addWidget(button("🔑 Schlüssel erzeugen", self._generate_key))
-        kbtn.addWidget(button("📤 Schlüssel auf Server hinterlegen", self._install_key, bg="#2e7d32", fg="#ffffff",
-                              tip="Fragt einmal nach dem SSH-Passwort und trägt den Schlüssel in "
-                                  "~/.ssh/authorized_keys ein. Danach Anmeldung ohne Passwort."))
+        kbtn.addWidget(button(tr("🔑 Schlüssel erzeugen"), self._generate_key))
+        kbtn.addWidget(button(tr("📤 Schlüssel auf Server hinterlegen"), self._install_key, bg="#2e7d32", fg="#ffffff",
+                              tip=tr("Fragt einmal nach dem SSH-Passwort und trägt den Schlüssel in "
+                                     "~/.ssh/authorized_keys ein. Danach Anmeldung ohne Passwort.")))
         kbtn.addStretch()
         af.addRow("", kbtn)
         right.addWidget(auth)
 
-        dmn = QGroupBox("Vanguard-Daemon (Server-Skript)")
+        dmn = QGroupBox(tr("Vanguard-Daemon (Server-Skript)"))
         df = QFormLayout(dmn)
         self.f_daemon = QComboBox()
-        self.f_daemon.addItems(["Automatisch bereitstellen, wenn Docker läuft", "Aus – nur SSH"])
-        df.addRow("Modus:", self.f_daemon)
+        self.f_daemon.addItems([tr("Automatisch bereitstellen, wenn Docker läuft"), tr("Aus – nur SSH")])
+        df.addRow(tr("Modus:"), self.f_daemon)
         self.f_dport = QSpinBox()
         self.f_dport.setRange(1024, 65535)
-        df.addRow("Daemon-Port (nur 127.0.0.1):", self.f_dport)
+        df.addRow(tr("Daemon-Port (nur 127.0.0.1):"), self.f_dport)
         right.addWidget(dmn)
 
-        misc = QGroupBox("Dateien")
+        misc = QGroupBox(tr("Dateien"))
         mf = QFormLayout(misc)
         self.f_workdir = QLineEdit()
-        self.f_workdir.setPlaceholderText("leer = Home-Verzeichnis")
-        mf.addRow("Startordner:", self.f_workdir)
+        self.f_workdir.setPlaceholderText(tr("leer = Home-Verzeichnis"))
+        mf.addRow(tr("Startordner:"), self.f_workdir)
         self.f_bm = QTableWidget(0, 2)
-        self.f_bm.setHorizontalHeaderLabels(["Name", "Pfad"])
+        self.f_bm.setHorizontalHeaderLabels(["Name", tr("Pfad")])
         self.f_bm.verticalHeader().setVisible(False)
         self.f_bm.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.f_bm.setFixedHeight(110)
-        mf.addRow("Lesezeichen:", self.f_bm)
+        mf.addRow(tr("Lesezeichen:"), self.f_bm)
         brow = QHBoxLayout()
-        brow.addWidget(button("➕ Lesezeichen", self._bm_add, bg="#2c313a"))
-        brow.addWidget(button("➖ Entfernen", self._bm_del, bg="#2c313a"))
+        brow.addWidget(button(tr("➕ Lesezeichen"), self._bm_add, bg="#2c313a"))
+        brow.addWidget(button(tr("➖ Entfernen"), self._bm_del, bg="#2c313a"))
         brow.addStretch()
         mf.addRow("", brow)
         right.addWidget(misc)
@@ -165,16 +166,16 @@ class SettingsDialog(QDialog):
         dcf = QFormLayout(dc)
         self.f_csearch = QLineEdit()
         self.f_csearch.setPlaceholderText("/opt, /srv, /home, /root")
-        self.f_csearch.setToolTip("Ordner auf dem Server, in denen „🔍 Suchen“ im Docker-Reiter nach "
-                                  "docker-compose.yml / compose.yaml sucht (bis 5 Ebenen tief), durch Komma getrennt.")
-        dcf.addRow("Suchordner:", self.f_csearch)
+        self.f_csearch.setToolTip(tr("Ordner auf dem Server, in denen „🔍 Suchen“ im Docker-Reiter nach "
+                                     "docker-compose.yml / compose.yaml sucht (bis 5 Ebenen tief), durch Komma getrennt."))
+        dcf.addRow(tr("Suchordner:"), self.f_csearch)
         self.f_cfiles = QPlainTextEdit()
-        self.f_cfiles.setPlaceholderText("/opt/docker-compose.yml\n(eine Datei pro Zeile – zusätzlich zur Suche)")
+        self.f_cfiles.setPlaceholderText(tr("/opt/docker-compose.yml\n(eine Datei pro Zeile – zusätzlich zur Suche)"))
         self.f_cfiles.setFixedHeight(64)
-        dcf.addRow("Feste Dateien:", self.f_cfiles)
+        dcf.addRow(tr("Feste Dateien:"), self.f_cfiles)
         right.addWidget(dc)
 
-        pw = QGroupBox("Gespeicherte Passwörter (verschlüsselter Tresor)")
+        pw = QGroupBox(tr("Gespeicherte Passwörter (verschlüsselter Tresor)"))
         pl = QHBoxLayout(pw)
         for field in ("sudo_password", "ssh_password", "key_passphrase"):
             pl.addWidget(button(f"{FIELD_LABELS[field]} …", lambda f=field: self._edit_secret(f), bg="#2b2d42", fg=YELLOW))
@@ -234,7 +235,7 @@ class SettingsDialog(QDialog):
         new_name = self.f_name.text().strip()
         if new_name and new_name != self.current:
             if new_name in self.data["profiles"]:
-                QMessageBox.warning(self, "Profil", f"Ein Profil „{new_name}“ gibt es schon.")
+                QMessageBox.warning(self, tr("Profil"), tr("Ein Profil „{0}“ gibt es schon.", new_name))
                 self.f_name.setText(self.current)
                 new_name = self.current
             else:
@@ -259,7 +260,7 @@ class SettingsDialog(QDialog):
             name, i = f"{base} {i}", i + 1
         return name
 
-    def _add(self, base: str = "Neuer Server", values: dict | None = None, hint: str = ""):
+    def _add(self, base: str = tr("Neuer Server"), values: dict | None = None, hint: str = ""):
         self._store_form()
         name = self._unique(base)
         self.data["profiles"][name] = new_profile(**copy.deepcopy(values or {}))
@@ -267,7 +268,7 @@ class SettingsDialog(QDialog):
         self.plist.addItem(name)
         self.plist.setCurrentRow(self.plist.count() - 1)
         if hint:
-            QMessageBox.information(self, base, hint + "\n\nJetzt noch Host / IP eintragen.")
+            QMessageBox.information(self, base, hint + tr("\n\nJetzt noch Host / IP eintragen."))
             self.f_host.setFocus()
         else:
             self.f_name.setFocus()
@@ -277,7 +278,7 @@ class SettingsDialog(QDialog):
         if self.current is None:
             return
         self._store_form()
-        name = self._unique(f"{self.current} (Kopie)")
+        name = self._unique(tr("{0} (Kopie)", self.current))
         self.data["profiles"][name] = copy.deepcopy(self.data["profiles"][self.current])
         self._sync_profile_combos()
         self.plist.addItem(name)
@@ -286,8 +287,8 @@ class SettingsDialog(QDialog):
     def _delete(self):
         if self.current is None:
             return
-        if QMessageBox.question(self, "Profil löschen", f"Profil „{self.current}“ löschen? (Gespeicherte "
-                                "Passwörter dieses Profils werden aus dem Tresor entfernt.)") != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, tr("Profil löschen"), tr("Profil „{0}“ löschen? (Gespeicherte "
+                                "Passwörter dieses Profils werden aus dem Tresor entfernt.)", self.current)) != QMessageBox.StandardButton.Yes:
             return
         name = self.current
         self.current = None
@@ -326,30 +327,30 @@ class SettingsDialog(QDialog):
                 fp = keys.fingerprint(keys.read_public_line(p))
                 self.key_info.setText(f"<span style='color:{GREEN};'>✔ {p.name} · {fp}</span>")
             except Exception:  # noqa: BLE001
-                self.key_info.setText(f"<span style='color:{YELLOW};'>Schlüssel vorhanden (Passphrase-geschützt)</span>")
+                self.key_info.setText(tr("<span style='color:{0};'>Schlüssel vorhanden (Passphrase-geschützt)</span>", YELLOW))
         else:
-            self.key_info.setText(f"<span style='color:{GREY};'>Noch kein Schlüssel unter {p} – "
-                                  "„Schlüssel erzeugen“ legt einen an.</span>")
+            self.key_info.setText(tr("<span style='color:{0};'>Noch kein Schlüssel unter {1} – "
+                                     "„Schlüssel erzeugen“ legt einen an.</span>", GREY, p))
 
     def _browse_key(self):
         start = str(self._key_path().parent if self._key_path().parent.exists() else Path.home())
-        fn, _ = QFileDialog.getOpenFileName(self, "Privaten Schlüssel wählen", start)
+        fn, _ = QFileDialog.getOpenFileName(self, tr("Privaten Schlüssel wählen"), start)
         if fn:
             self.f_key.setText(fn[:-4] if fn.endswith(".pub") else fn)
 
     def _generate_key(self):
         p = self._key_path()
         if p.exists():
-            QMessageBox.information(self, "Schlüssel", f"Unter {p} liegt bereits ein Schlüssel – er wird verwendet.")
+            QMessageBox.information(self, tr("Schlüssel"), tr("Unter {0} liegt bereits ein Schlüssel – er wird verwendet.", p))
             return
         try:
             pub = keys.generate_ed25519(p)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Schlüssel", str(exc))
+            QMessageBox.warning(self, tr("Schlüssel"), str(exc))
             return
         self._update_key_info()
-        QMessageBox.information(self, "Schlüssel erzeugt", f"Neuer Schlüssel: {p}\n{keys.fingerprint(pub)}\n\n"
-                                "Jetzt „Schlüssel auf Server hinterlegen“ klicken.")
+        QMessageBox.information(self, tr("Schlüssel erzeugt"), tr("Neuer Schlüssel: {0}\n{1}\n\n"
+                                "Jetzt „Schlüssel auf Server hinterlegen“ klicken.", p, keys.fingerprint(pub)))
 
     def _install_key(self):
         self._store_form()
@@ -357,7 +358,7 @@ class SettingsDialog(QDialog):
             return
         prof = self.data["profiles"][self.current]
         if not prof["host"] or not prof["ssh_user"]:
-            QMessageBox.information(self, "Schlüssel", "Bitte zuerst Host und SSH-Benutzer eintragen.")
+            QMessageBox.information(self, tr("Schlüssel"), tr("Bitte zuerst Host und SSH-Benutzer eintragen."))
             return
 
         def done(ok: bool):
@@ -378,29 +379,29 @@ class SettingsDialog(QDialog):
             return
         has = bool(v.get(self.current, field))
         res = PasswordDialog.ask(self, FIELD_LABELS[field],
-                                 f"{FIELD_LABELS[field]} für „{self.current}“ "
-                                 f"({'ist gespeichert – neu eingeben ersetzt es' if has else 'noch nicht gespeichert'}).\n"
-                                 "Leer lassen und „Entfernen“ wählen, um es zu löschen.")
+                                 tr("{0} für „{1}“ "
+                                    "({2}).\n"
+                                    "Leer lassen und „Entfernen“ wählen, um es zu löschen.", FIELD_LABELS[field], self.current, tr('ist gespeichert – neu eingeben ersetzt es') if has else tr('noch nicht gespeichert')))
         if res is None:
-            if has and QMessageBox.question(self, FIELD_LABELS[field], "Gespeichertes Passwort entfernen?") \
+            if has and QMessageBox.question(self, FIELD_LABELS[field], tr("Gespeichertes Passwort entfernen?")) \
                     == QMessageBox.StandardButton.Yes:
                 v.set(self.current, field, "")
                 self.main.forget_secret(field, self.current)
             return
         v.set(self.current, field, res[0])
         self.main.forget_secret(field, self.current)
-        QMessageBox.information(self, "Tresor", f"{FIELD_LABELS[field]} gespeichert.")
+        QMessageBox.information(self, tr("Tresor"), tr("{0} gespeichert.", FIELD_LABELS[field]))
 
     # ================================================================== Befehle
-    CMD_COLS = ["Gruppe", "Button-Name", "Befehl", "root", "Rückfrage", "Profil"]
+    CMD_COLS = [tr("Gruppe"), tr("Button-Name"), tr("Befehl"), "root", tr("Rückfrage"), tr("Profil")]
 
     def _commands_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
-        info = QLabel("Eigene Buttons für Aktionen auf dem Server – sie erscheinen in der Seitenleiste, nach Gruppe "
-                      "sortiert. <b>root</b> = über den Daemon bzw. mit sudo. <b>Rückfrage</b> = vor dem Ausführen "
-                      "bestätigen (für Befehle, die etwas verändern). <b>Profil</b> = nur bei diesem Server zeigen. "
-                      "Doppelklick auf eine Zelle zum Bearbeiten.")
+        info = QLabel(tr("Eigene Buttons für Aktionen auf dem Server – sie erscheinen in der Seitenleiste, nach Gruppe "
+                         "sortiert. <b>root</b> = über den Daemon bzw. mit sudo. <b>Rückfrage</b> = vor dem Ausführen "
+                         "bestätigen (für Befehle, die etwas verändern). <b>Profil</b> = nur bei diesem Server zeigen. "
+                         "Doppelklick auf eine Zelle zum Bearbeiten."))
         info.setWordWrap(True)
         v.addWidget(info)
         self.cmd_table = QTableWidget(0, len(self.CMD_COLS))
@@ -422,12 +423,12 @@ class SettingsDialog(QDialog):
             self._cmd_row(c)
         v.addWidget(self.cmd_table)
         row = QHBoxLayout()
-        row.addWidget(button("➕ Eigener Befehl", lambda: self._cmd_row(
-            {"group": "Eigene", "name": "Neuer Button", "cmd": "uname -a"}, select=True)))
-        row.addWidget(button("📚 Aus Vorlagen …", self._from_presets, bg="#2e7d32", fg="#ffffff"))
+        row.addWidget(button(tr("➕ Eigener Befehl"), lambda: self._cmd_row(
+            {"group": tr("Eigene"), "name": tr("Neuer Button"), "cmd": "uname -a"}, select=True)))
+        row.addWidget(button(tr("📚 Aus Vorlagen …"), self._from_presets, bg="#2e7d32", fg="#ffffff"))
         row.addWidget(button("⬆️", lambda: self._cmd_move(-1), bg="#2c313a"))
         row.addWidget(button("⬇️", lambda: self._cmd_move(+1), bg="#2c313a"))
-        row.addWidget(button("➖ Entfernen", self._cmd_remove, bg="#5a1e1e"))
+        row.addWidget(button(tr("➖ Entfernen"), self._cmd_remove, bg="#5a1e1e"))
         row.addStretch()
         v.addLayout(row)
         return w
@@ -442,7 +443,7 @@ class SettingsDialog(QDialog):
     def _cmd_row(self, c: dict, row: int | None = None, select: bool = False):
         r = self.cmd_table.rowCount() if row is None else row
         self.cmd_table.insertRow(r)
-        self.cmd_table.setItem(r, 0, QTableWidgetItem(c.get("group", "") or "Allgemein"))
+        self.cmd_table.setItem(r, 0, QTableWidgetItem(c.get("group", "") or tr("Allgemein")))
         self.cmd_table.setItem(r, 1, QTableWidgetItem(c.get("name", "")))
         self.cmd_table.setItem(r, 2, QTableWidgetItem(c.get("cmd", "")))
         self.cmd_table.setItem(r, 3, self._check_item(bool(c.get("root"))))
@@ -460,12 +461,12 @@ class SettingsDialog(QDialog):
         checked = lambda col: bool(t.item(r, col) and t.item(r, col).checkState() == Qt.CheckState.Checked)  # noqa: E731
         combo = t.cellWidget(r, 5)
         profile = (combo.currentData() or "") if isinstance(combo, QComboBox) else ""
-        return {"group": text(0) or "Allgemein", "name": text(1), "cmd": text(2), "root": checked(3),
+        return {"group": text(0) or tr("Allgemein"), "name": text(1), "cmd": text(2), "root": checked(3),
                 "confirm": checked(4), "profile": profile}
 
     def _fill_profile_combo(self, combo: QComboBox, selected: str):
         combo.clear()
-        combo.addItem("Alle Profile", "")
+        combo.addItem(tr("Alle Profile"), "")
         for name in self.data["profiles"]:
             combo.addItem(name, name)
         idx = combo.findData(selected)
@@ -503,13 +504,13 @@ class SettingsDialog(QDialog):
         from ..presets import PRESETS
         have = {c["cmd"] for c in self._cmd_all()}
         dlg = QDialog(self)
-        dlg.setWindowTitle("📚 Befehls-Vorlagen")
+        dlg.setWindowTitle(tr("📚 Befehls-Vorlagen"))
         dlg.resize(720, 560)
         lay = QVBoxLayout(dlg)
-        lay.addWidget(QLabel("Häkchen setzen und „Übernehmen“ – übernommene Vorlagen kannst du danach frei ändern. "
-                             "Bereits vorhandene sind ausgegraut. ⚠️ = mit Rückfrage."))
+        lay.addWidget(QLabel(tr("Häkchen setzen und „Übernehmen“ – übernommene Vorlagen kannst du danach frei ändern. "
+                                "Bereits vorhandene sind ausgegraut. ⚠️ = mit Rückfrage.")))
         tree = QTreeWidget()
-        tree.setHeaderLabels(["Befehl", "Ausführung"])
+        tree.setHeaderLabels([tr("Befehl"), tr("Ausführung")])
         tree.setColumnWidth(0, 330)
         groups: dict[str, QTreeWidgetItem] = {}
         for p in PRESETS:
@@ -533,7 +534,7 @@ class SettingsDialog(QDialog):
         tree.expandAll()
         lay.addWidget(tree)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Übernehmen")
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Übernehmen"))
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addWidget(bb)
@@ -548,18 +549,18 @@ class SettingsDialog(QDialog):
                     self._cmd_row(dict(it.data(0, Qt.ItemDataRole.UserRole)), select=True)
                     added += 1
         if added:
-            QMessageBox.information(self, "Vorlagen", f"{added} Befehl(e) übernommen. Mit „Speichern“ erscheinen sie "
-                                    "in der Seitenleiste.")
+            QMessageBox.information(self, tr("Vorlagen"), tr("{0} Befehl(e) übernommen. Mit „Speichern“ erscheinen sie "
+                                    "in der Seitenleiste.", added))
 
     # ================================================================== Tresor
     def _vault_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
         info = QLabel(
-            "Der Tresor speichert sudo-Passwort, SSH-Passwort und Schlüssel-Passphrase verschlüsselt "
-            "(AES-256-GCM, Schlüssel aus dem Master-Passwort per scrypt). Das Master-Passwort wird nur "
-            "abgefragt, wenn ein gespeichertes Passwort gebraucht wird – höchstens einmal pro Programmstart.\n\n"
-            "Mit SSH-Schlüssel und laufendem Daemon braucht der Commander normalerweise gar kein Passwort.")
+            tr("Der Tresor speichert sudo-Passwort, SSH-Passwort und Schlüssel-Passphrase verschlüsselt "
+               "(AES-256-GCM, Schlüssel aus dem Master-Passwort per scrypt). Das Master-Passwort wird nur "
+               "abgefragt, wenn ein gespeichertes Passwort gebraucht wird – höchstens einmal pro Programmstart.\n\n"
+               "Mit SSH-Schlüssel und laufendem Daemon braucht der Commander normalerweise gar kein Passwort."))
         info.setWordWrap(True)
         v.addWidget(info)
         self.vault_state = QLabel("")
@@ -568,26 +569,26 @@ class SettingsDialog(QDialog):
         self.remember_state.setWordWrap(True)
         v.addWidget(self.remember_state)
         rrow = QHBoxLayout()
-        self.btn_remember_on = button("💾 Auf diesem Rechner merken", self._remember_on, bg="#2e7d32")
-        self.btn_remember_off = button("🚫 Nicht mehr merken", self._remember_off, bg="#5a1e1e")
+        self.btn_remember_on = button(tr("💾 Auf diesem Rechner merken"), self._remember_on, bg="#2e7d32")
+        self.btn_remember_off = button(tr("🚫 Nicht mehr merken"), self._remember_off, bg="#5a1e1e")
         rrow.addWidget(self.btn_remember_on)
         rrow.addWidget(self.btn_remember_off)
         rrow.addStretch()
         v.addLayout(rrow)
         agent = QLabel(
-            "<b>SSH-Agent:</b> Hat dein Schlüssel eine Passphrase, kann auch der SSH-Agent sie übernehmen – dann "
-            "fragt der Commander gar nicht. Windows (PowerShell als Administrator, einmalig):<br>"
-            "<code>Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent</code><br>"
-            "danach als normaler Benutzer: <code>ssh-add $env:USERPROFILE\\.ssh\\id_ed25519</code><br>"
-            "Windows merkt sich den Schlüssel dann dauerhaft. macOS/Linux: <code>ssh-add</code>.")
+            tr("<b>SSH-Agent:</b> Hat dein Schlüssel eine Passphrase, kann auch der SSH-Agent sie übernehmen – dann "
+               "fragt der Commander gar nicht. Windows (PowerShell als Administrator, einmalig):<br>"
+               "<code>Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent</code><br>"
+               "danach als normaler Benutzer: <code>ssh-add $env:USERPROFILE\\.ssh\\id_ed25519</code><br>"
+               "Windows merkt sich den Schlüssel dann dauerhaft. macOS/Linux: <code>ssh-add</code>."))
         agent.setWordWrap(True)
         agent.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(agent)
         row = QHBoxLayout()
-        row.addWidget(button("🔓 Anlegen / Entsperren", lambda: (self.main.unlock_vault(create=True, parent=self),
+        row.addWidget(button(tr("🔓 Anlegen / Entsperren"), lambda: (self.main.unlock_vault(create=True, parent=self),
                                                                  self._vault_refresh())))
-        row.addWidget(button("🔑 Master-Passwort ändern", self._change_master))
-        row.addWidget(button("🔒 Sperren", lambda: (self.main.vault.lock(), self.main._session_secrets.clear(),
+        row.addWidget(button(tr("🔑 Master-Passwort ändern"), self._change_master))
+        row.addWidget(button(tr("🔒 Sperren"), lambda: (self.main.vault.lock(), self.main._session_secrets.clear(),
                                                    self._vault_refresh()), bg="#3e4451"))
         row.addStretch()
         v.addLayout(row)
@@ -612,97 +613,109 @@ class SettingsDialog(QDialog):
             v.addWidget(c)
             return c
 
-        tray = self.main.tray.available
-        head("Sync und Sicherungen")
-        self.g_bg = check("Sync-Paare verbinden sich selbst mit ihrem Server", "sync_background",
-                          "An: Alle Paare laufen, egal welcher Server oben gewählt ist.\n"
-                          "Aus: Ein Paar läuft nur, wenn du mit seinem Server verbunden bist.")
-        self.g_notify = check("Melden, wenn neue Dateien kommen oder etwas zu entscheiden ist", "notify",
-                              "Meldungen erscheinen neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest.")
-        self.g_notify.setEnabled(tray)
-        head("Hintergrund")
         row = QHBoxLayout()
-        row.addWidget(QLabel("Beim Schließen des Fensters:"))
+        row.addWidget(QLabel("<b>" + tr("Sprache") + "</b> / <b>Language</b>:" if language() != "en" else "<b>Language</b>:"))
+        self.g_lang = QComboBox()
+        self.g_lang.addItem(tr("Automatisch (wie das System)"), "")
+        for code, name in LANGUAGES.items():
+            self.g_lang.addItem(name, code)
+        self.g_lang.setCurrentIndex(max(0, self.g_lang.findData(self.data.get("language", ""))))
+        self.g_lang.setToolTip(tr("Sprache der Oberfläche. Gilt ab dem nächsten Start."))
+        row.addWidget(self.g_lang)
+        row.addStretch()
+        v.addLayout(row)
+
+        tray = self.main.tray.available
+        head(tr("Sync und Sicherungen"))
+        self.g_bg = check(tr("Sync-Paare verbinden sich selbst mit ihrem Server"), "sync_background",
+                          tr("An: Alle Paare laufen, egal welcher Server oben gewählt ist.\n"
+                             "Aus: Ein Paar läuft nur, wenn du mit seinem Server verbunden bist."))
+        self.g_notify = check(tr("Melden, wenn neue Dateien kommen oder etwas zu entscheiden ist"), "notify",
+                              tr("Meldungen erscheinen neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest."))
+        self.g_notify.setEnabled(tray)
+        head(tr("Hintergrund"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr("Beim Schließen des Fensters:")))
         self.g_close = QComboBox()
-        for key, label in (("ask", "fragen (wenn ein Sync läuft)"), ("tray", "als Symbol neben der Uhr weiterlaufen"),
-                           ("quit", "beenden")):
+        for key, label in (("ask", tr("fragen (wenn ein Sync läuft)")), ("tray", tr("als Symbol neben der Uhr weiterlaufen")),
+                           ("quit", tr("beenden"))):
             self.g_close.addItem(label, key)
         self.g_close.setCurrentIndex(max(0, self.g_close.findData(self.data.get("close_action"))))
         self.g_close.setEnabled(tray)
         row.addWidget(self.g_close)
         row.addStretch()
         v.addLayout(row)
-        self.g_auto = QCheckBox("Mit dem Rechner starten")
+        self.g_auto = QCheckBox(tr("Mit dem Rechner starten"))
         try:
             self.g_auto.setChecked(autostart.is_enabled())
         except OSError:
             self.g_auto.setEnabled(False)
-        self.g_auto.setToolTip("Nur für dein Benutzerkonto. Unter Windows auch im Task-Manager → Autostart zu sehen.")
+        self.g_auto.setToolTip(tr("Nur für dein Benutzerkonto. Unter Windows auch im Task-Manager → Autostart zu sehen."))
         v.addWidget(self.g_auto)
-        self.g_min = check("Dabei nur das Symbol neben der Uhr zeigen", "start_minimized", "Das Fenster öffnet sich per Klick "
-                           "auf das Symbol.")
+        self.g_min = check(tr("Dabei nur das Symbol neben der Uhr zeigen"), "start_minimized", tr("Das Fenster öffnet sich per Klick "
+                           "auf das Symbol."))
         self.g_min.setEnabled(tray and self.g_auto.isChecked())
         self.g_auto.toggled.connect(lambda on: self.g_min.setEnabled(on and tray))
         if not tray:
-            v.addWidget(QLabel(f"<span style='color:{GREY};'>Dieser Desktop hat keinen Symbolbereich – Meldungen und das "
-                               "Weiterlaufen im Hintergrund gibt es hier nicht.</span>"))
-        head("Neue Versionen")
-        self.g_upd = check("Einmal am Tag bei GitHub nach einer neuen Version sehen", "check_updates",
-                           "Es wird nur nachgesehen und nie etwas heruntergeladen. Dabei werden keine Daten übertragen.")
+            v.addWidget(QLabel(tr("<span style='color:{0};'>Dieser Desktop hat keinen Symbolbereich – Meldungen und das "
+                                  "Weiterlaufen im Hintergrund gibt es hier nicht.</span>", GREY)))
+        head(tr("Neue Versionen"))
+        self.g_upd = check(tr("Einmal am Tag bei GitHub nach einer neuen Version sehen"), "check_updates",
+                           tr("Es wird nur nachgesehen und nie etwas heruntergeladen. Dabei werden keine Daten übertragen."))
         row = QHBoxLayout()
-        row.addWidget(button("🔎 Jetzt nachsehen", lambda: self.main.check_updates(manual=True, parent=self), bg="#2c313a"))
+        row.addWidget(button(tr("🔎 Jetzt nachsehen"), lambda: self.main.check_updates(manual=True, parent=self), bg="#2c313a"))
         row.addStretch()
         v.addLayout(row)
         v.addStretch()
         return w
 
     def _store_general(self) -> None:
-        self.data.update(sync_background=self.g_bg.isChecked(), notify=self.g_notify.isChecked(),
+        self.data.update(language=self.g_lang.currentData(), sync_background=self.g_bg.isChecked(), notify=self.g_notify.isChecked(),
                          close_action=self.g_close.currentData(), start_minimized=self.g_min.isChecked(),
                          check_updates=self.g_upd.isChecked())
         try:
             if self.g_auto.isEnabled() and self.g_auto.isChecked() != autostart.is_enabled():
                 (autostart.enable if self.g_auto.isChecked() else autostart.disable)()
         except OSError as exc:
-            QMessageBox.warning(self, "Autostart", f"Konnte den Autostart nicht ändern: {exc}")
+            QMessageBox.warning(self, "Autostart", tr("Konnte den Autostart nicht ändern: {0}", exc))
 
     def _vault_refresh(self):
         vt = self.main.vault
         if not vt.exists():
-            state = "Noch kein Tresor angelegt."
+            state = tr("Noch kein Tresor angelegt.")
         elif vt.is_unlocked:
-            state = f"<span style='color:{GREEN};'>Entsperrt</span> · {vt.path}"
+            state = tr("<span style='color:{0};'>Entsperrt</span> · {1}", GREEN, vt.path)
         else:
-            state = f"<span style='color:{YELLOW};'>Gesperrt</span> · {vt.path}"
+            state = tr("<span style='color:{0};'>Gesperrt</span> · {1}", YELLOW, vt.path)
         self.vault_state.setText(state)
         if not remember.available():
-            self.remember_state.setText(f"<span style='color:{GREY};'>Merken ist auf diesem System nicht verfügbar "
-                                        "(unter Linux: Paket libsecret-tools installieren).</span>")
+            self.remember_state.setText(tr("<span style='color:{0};'>Merken ist auf diesem System nicht verfügbar "
+                                           "(unter Linux: Paket libsecret-tools installieren).</span>", GREY))
             self.btn_remember_on.setEnabled(False)
             self.btn_remember_off.setEnabled(False)
             return
         on = remember.is_remembered()
         self.remember_state.setText(
-            f"Automatisch entsperren: <b style='color:{GREEN if on else GREY};'>{'an' if on else 'aus'}</b> "
-            f"({remember.method()}). Wer an deinem angemeldeten Benutzerkonto sitzt, kann den Tresor dann ohne "
-            "Master-Passwort öffnen.")
+            tr("Automatisch entsperren: <b style='color:{0};'>{1}</b> "
+               "({2}). Wer an deinem angemeldeten Benutzerkonto sitzt, kann den Tresor dann ohne "
+               "Master-Passwort öffnen.", GREEN if on else GREY, tr('an') if on else tr('aus'), remember.method()))
         self.btn_remember_on.setEnabled(vt.exists() and not on)
         self.btn_remember_off.setEnabled(on)
 
     def _remember_on(self):
         from ..vault import Vault
         dlg = MasterPasswordDialog(self, create=False, offer_remember=False)
-        dlg.setWindowTitle("🔐 Master-Passwort merken")
+        dlg.setWindowTitle(tr("🔐 Master-Passwort merken"))
         if not dlg.exec():
             return
         try:
             Vault(self.main.vault.path).unlock(dlg.password())  # nur prüfen, ob es stimmt
             remember.save(dlg.password())
         except (VaultError, remember.RememberError) as exc:
-            QMessageBox.warning(self, "Tresor", str(exc))
+            QMessageBox.warning(self, tr("Tresor"), str(exc))
             return
         self._vault_refresh()
-        QMessageBox.information(self, "Tresor", "Gemerkt. Der Tresor öffnet sich ab jetzt automatisch.")
+        QMessageBox.information(self, tr("Tresor"), tr("Gemerkt. Der Tresor öffnet sich ab jetzt automatisch."))
 
     def _remember_off(self):
         remember.clear()
@@ -713,22 +726,22 @@ class SettingsDialog(QDialog):
         if v is None:
             return
         dlg = MasterPasswordDialog(self, create=True, offer_remember=False)
-        dlg.setWindowTitle("🔐 Neues Master-Passwort")
+        dlg.setWindowTitle(tr("🔐 Neues Master-Passwort"))
         if dlg.exec():
             try:
                 v.change_password(dlg.password())
                 if remember.available() and remember.is_remembered():
                     remember.save(dlg.password())  # gemerktes Passwort mitziehen
-                QMessageBox.information(self, "Tresor", "Master-Passwort geändert.")
+                QMessageBox.information(self, tr("Tresor"), tr("Master-Passwort geändert."))
             except VaultError as exc:
-                QMessageBox.warning(self, "Tresor", str(exc))
+                QMessageBox.warning(self, tr("Tresor"), str(exc))
 
     # ================================================================== Speichern
     def _save(self):
         self._store_form()
         for name, p in self.data["profiles"].items():
             if not p["host"] or not p["ssh_user"]:
-                QMessageBox.warning(self, "Profil unvollständig", f"Im Profil „{name}“ fehlen Host oder SSH-Benutzer.")
+                QMessageBox.warning(self, tr("Profil unvollständig"), tr("Im Profil „{0}“ fehlen Host oder SSH-Benutzer.", name))
                 return
         cmds = self._cmd_all()
         self.data["custom_commands"] = cmds
@@ -755,4 +768,8 @@ class SettingsDialog(QDialog):
         for old, new in self.renames:
             for key in [k for k in self.main._session_secrets if k[0] == old]:
                 self.main._session_secrets[(new, key[1])] = self.main._session_secrets.pop(key)
+        want = self.data.get("language") or system_language()
+        self.restart = want != language() and QMessageBox.question(
+            self, tr("Sprache"), tr("Die Sprache ändert sich mit dem nächsten Start. Commander jetzt neu starten?")) == \
+            QMessageBox.StandardButton.Yes
         self.accept()

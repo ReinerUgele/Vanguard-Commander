@@ -11,6 +11,7 @@ from pathlib import Path
 from PyQt6.QtGui import QColor, QFont, QTextBlockFormat, QTextCursor
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QVBoxLayout
 
+from ..i18n import tr
 from .theme import GREEN, GREY, button, fmt_bytes
 
 LIMIT = 2 * 1024 * 1024
@@ -46,22 +47,22 @@ def align(left: str, right: str) -> tuple[list[tuple[str, str]], list[tuple[str,
         lb += [(x, kind) for x in b[j1:j2]] + [("", " ")] * (n - (j2 - j1))
     note = ""
     if not marks and left != right:
-        note = "Der Text ist gleich – verschieden sind nur Zeilenenden, Kodierung oder die letzte Leerzeile."
+        note = tr("Der Text ist gleich – verschieden sind nur Zeilenenden, Kodierung oder die letzte Leerzeile.")
     return la, lb, marks, note
 
 
 class DiffDialog(QDialog):
     def __init__(self, parent, title: str, heads: tuple[str, str], result, combo=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Vergleich – {title}")
+        self.setWindowTitle(tr("Vergleich – {0}", title))
         self.resize(1200, 720)
         la, lb, self.marks, note = result
         self.pos = -1
         v = QVBoxLayout(self)
         n_a = sum(k in "~+" for _t, k in la)
         n_b = sum(k in "~+" for _t, k in lb)
-        self.info = QLabel(note or f"{len(self.marks)} Stelle(n) verschieden · {n_a} Zeile(n) links, {n_b} rechts. "
-                           "Gelb = geändert, Grün = gibt es nur hier.")
+        self.info = QLabel(note or tr("{0} Stelle(n) verschieden · {1} Zeile(n) links, {2} rechts. "
+                           "Gelb = geändert, Grün = gibt es nur hier.", len(self.marks), n_a, n_b))
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         cols = QHBoxLayout()
@@ -87,14 +88,14 @@ class DiffDialog(QDialog):
             x.verticalScrollBar().valueChanged.connect(y.verticalScrollBar().setValue)
             x.horizontalScrollBar().valueChanged.connect(y.horizontalScrollBar().setValue)
         row = QHBoxLayout()
-        row.addWidget(button("⬆ Voriger Unterschied", lambda: self.jump(-1), bg="#2c313a"))
-        row.addWidget(button("⬇ Nächster Unterschied", lambda: self.jump(1), bg="#2c313a"))
+        row.addWidget(button(tr("⬆ Voriger Unterschied"), lambda: self.jump(-1), bg="#2c313a"))
+        row.addWidget(button(tr("⬇ Nächster Unterschied"), lambda: self.jump(1), bg="#2c313a"))
         row.addStretch()
         if combo is not None:
-            for key, label in (("local", "💻 PC-Fassung behalten"), ("remote", "🐧 Server-Fassung behalten"),
-                               ("copy", "Beide behalten")):
+            for key, label in (("local", tr("💻 PC-Fassung behalten")), ("remote", tr("🐧 Server-Fassung behalten")),
+                               ("copy", tr("Beide behalten"))):
                 row.addWidget(button(label, lambda k=key: self._choose(combo, k)))
-        row.addWidget(button("Schließen", self.reject, bg="#2c313a"))
+        row.addWidget(button(tr("Schließen"), self.reject, bg="#2c313a"))
         v.addLayout(row)
         if self.marks:
             self.jump(1)
@@ -131,14 +132,14 @@ def compare_versions(parent, links, pair: dict, item: dict, combo=None) -> None:
     rel = item["rel"]
     big = max(item["l_size"], item["r_size"])
     if big > LIMIT:
-        QMessageBox.information(parent, "Vergleichen", f"{rel} ist mit {fmt_bytes(big)} zu groß zum Vergleichen "
-                                f"(Grenze {fmt_bytes(LIMIT)}).")
+        QMessageBox.information(parent, tr("Vergleichen"), tr("{0} ist mit {1} zu groß zum Vergleichen "
+                                "(Grenze {2}).", rel, fmt_bytes(big), fmt_bytes(LIMIT)))
         return
     backend = links.backend(pair["profile"])
     if backend is None:
         links.want(pair["profile"], now=True)
-        QMessageBox.information(parent, "Vergleichen", f"Verbindung zu „{pair['profile']}“ wird aufgebaut – bitte gleich "
-                                "noch einmal versuchen.")
+        QMessageBox.information(parent, tr("Vergleichen"), tr("Verbindung zu „{0}“ wird aufgebaut – bitte gleich "
+                                "noch einmal versuchen.", pair['profile']))
         return
 
     def job():
@@ -147,12 +148,12 @@ def compare_versions(parent, links, pair: dict, item: dict, combo=None) -> None:
         if left is None or right is None:
             return None
         if max(left.count("\n"), right.count("\n")) > MAX_LINES:
-            raise ValueError(f"Mehr als {MAX_LINES} Zeilen – zu viel zum Vergleichen.")
+            raise ValueError(tr("Mehr als {0} Zeilen – zu viel zum Vergleichen.", MAX_LINES))
         return align(left, right)
 
     from .sync_dialog import _when, newer_side
     newer = {"local": "l", "remote": "r"}.get(newer_side(item), "")
-    heads = tuple(("★ neuer · " if newer == s else "") + f"{name} · {fmt_bytes(item[s + '_size'])} · {_when(item[s + '_mtime'])}"
+    heads = tuple((tr("★ neuer · ") if newer == s else "") + f"{name} · {fmt_bytes(item[s + '_size'])} · {_when(item[s + '_mtime'])}"
                   for s, name in (("l", "💻 PC"), ("r", f"🐧 {pair['profile']}")))
 
     def ok(res):
@@ -162,14 +163,14 @@ def compare_versions(parent, links, pair: dict, item: dict, combo=None) -> None:
         except RuntimeError:                       # Dialog inzwischen geschlossen
             return
         if res is None:
-            QMessageBox.information(parent, "Vergleichen", f"{rel} ist keine Textdatei – hier zählen nur Größe und Datum.")
+            QMessageBox.information(parent, tr("Vergleichen"), tr("{0} ist keine Textdatei – hier zählen nur Größe und Datum.", rel))
             return
         DiffDialog(parent, rel, heads, res, combo).exec()
 
     def fail(exc):
         try:
             if parent.isVisible():
-                QMessageBox.warning(parent, "Vergleichen", str(exc))
+                QMessageBox.warning(parent, tr("Vergleichen"), str(exc))
         except RuntimeError:
             pass
 

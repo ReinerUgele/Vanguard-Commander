@@ -8,9 +8,11 @@ from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
+from ..i18n import tr_msg
+
 
 def error_text(exc: BaseException) -> str:
-    text = str(exc).strip()
+    text = tr_msg(str(exc).strip())
     return text or type(exc).__name__
 
 

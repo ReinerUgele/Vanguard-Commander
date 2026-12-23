@@ -9,6 +9,7 @@ def main() -> int:
     from PyQt6.QtWidgets import QApplication
 
     from . import APP_NAME, applog, autostart
+    from .i18n import language
     from .ui.main_window import MainWindow
     from .ui.theme import APP_QSS
 
@@ -28,9 +29,10 @@ def main() -> int:
     app.setStyleSheet(APP_QSS)
     from PyQt6.QtCore import QLibraryInfo, QTranslator
     from PyQt6.QtGui import QIcon
-    german = QTranslator(app)                     # Standardknöpfe (Speichern, Abbrechen …) auf Deutsch wie der Rest
-    if german.load("qtbase_de", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
-        app.installTranslator(german)
+    buttons = QTranslator(app)                    # Standardknöpfe (Speichern, Abbrechen …) in derselben Sprache
+    if language() != "en" and buttons.load(f"qtbase_{language()}",
+                                           QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(buttons)
 
     from .paths import resource_path
     icon = resource_path("vanguard_commander/resources/vanguard.png")
@@ -49,7 +51,12 @@ def main() -> int:
         pass
     if not (hidden and win.tray.available and win.config.data["start_minimized"] and win.config.profiles):
         win.show()
-    return app.exec()
+    code = app.exec()
+    if win.restart_wanted:
+        if single.server is not None:
+            single.server.close()                 # sonst hielte sich der neue Start für den zweiten
+        autostart.start_again()
+    return code
 
 
 if __name__ == "__main__":

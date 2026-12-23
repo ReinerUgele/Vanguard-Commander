@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import json
 import sys
 import unittest
@@ -11,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
 
 from vanguard_commander.sync import excludes as ex  # noqa: E402
 from vanguard_commander.sync.excludes import Rules, excluded, load_groups, parse_gitignore  # noqa: E402

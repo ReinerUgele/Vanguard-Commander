@@ -14,6 +14,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .i18n import tr
 from . import VERSION, paths
 
 _LOG = logging.getLogger("vanguard")
@@ -55,9 +56,9 @@ def install_excepthook() -> None:
         try:
             from PyQt6.QtWidgets import QApplication, QMessageBox
             if QApplication.instance() is not None:
-                QMessageBox.critical(None, "Unerwarteter Fehler",
-                                     f"{etype.__name__}: {value}\n\nDas Programm läuft weiter. "
-                                     f"Details stehen in:\n{log_file()}")
+                QMessageBox.critical(None, tr("Unerwarteter Fehler"),
+                                     tr("{0}: {1}\n\nDas Programm läuft weiter. "
+                                        "Details stehen in:\n{2}", etype.__name__, value, log_file()))
         except Exception:  # noqa: BLE001
             pass
 

@@ -13,6 +13,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander import autostart, updates  # noqa: E402
 from vanguard_commander.config import APP_DEFAULTS, AppConfig  # noqa: E402
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 6.6.0 Beta 2
+
+### New: English user interface
+- The whole program is available in **English and German** – windows, tooltips, questions, error messages, notifications, sync log and the messages of the server daemon
+- Follows the system language on the first start; can be changed under *Settings → General → Language* (the app offers to restart itself)
+- Existing settings, sync pairs and sync databases stay valid in both languages; names you gave yourself are never translated
+- Dates and numbers follow the language
+- For contributors: a new language is one file (`vanguard_commander/lang/`); tests report every missing text
+
 ## 6.6.0 Beta 1
 
 ### New: several servers at once

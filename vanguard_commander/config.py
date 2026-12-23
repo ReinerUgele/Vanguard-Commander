@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .i18n import tr
 from . import paths
 from .presets import DEFAULT_COMMANDS, normalize_command
 
@@ -38,6 +39,7 @@ DEFAULT_CUSTOM_COMMANDS = DEFAULT_COMMANDS
 
 # Einstellungen → Allgemein
 APP_DEFAULTS: dict[str, Any] = {
+    "language": "",                # Sprache der Oberfläche: de | en, leer = wie das System
     "sync_background": True,       # Sync-Paare verbinden sich selbst mit ihrem Server
     "notify": True,                # Meldungen (neue Dateien, Konflikte, Fehler)
     "close_action": "ask",         # Fenster schließen: ask | tray (im Hintergrund weiter) | quit
@@ -51,20 +53,20 @@ APP_DEFAULTS: dict[str, Any] = {
 # Vorlagen für „➕ Neu“: (Anzeige, Profilname, Werte, Hinweis). Gerade bei NAS-Geräten ist der SSH-Benutzer oft
 # nicht der eigene Name – das ist die häufigste Ursache für „Anmeldung abgelehnt“.
 DEVICE_TEMPLATES: list[tuple[str, str, dict[str, Any], str]] = [
-    ("🐧 Linux-Server", "Neuer Server", {},
-     "SSH-Benutzer: dein Linux-Benutzer mit sudo-Rechten (z. B. der bei der Installation angelegte)."),
+    (tr("🐧 Linux-Server"), tr("Neuer Server"), {},
+     tr("SSH-Benutzer: dein Linux-Benutzer mit sudo-Rechten (z. B. der bei der Installation angelegte).")),
     ("💾 WD My Cloud (OS 5)", "WD My Cloud",
      {"ssh_user": "sshd", "auth": "password", "daemon_mode": "off", "remote_workdir": "/shares",
-      "bookmarks": [{"name": "Freigaben", "path": "/shares"}]},
-     "• SSH im Dashboard unter Einstellungen → Netzwerk einschalten.\n"
-     "• Der Benutzer heißt bei WD immer „sshd“ – nicht dein Dashboard-Name.\n"
-     "• Passwort ist das SSH-Passwort, das beim Einschalten von SSH festgelegt wurde.\n"
-     "• Achtung: sshd hat Root-Rechte. Schlüssel überleben keinen Neustart der NAS, deshalb Passwort."),
+      "bookmarks": [{"name": tr("Freigaben"), "path": "/shares"}]},
+     tr("• SSH im Dashboard unter Einstellungen → Netzwerk einschalten.\n"
+        "• Der Benutzer heißt bei WD immer „sshd“ – nicht dein Dashboard-Name.\n"
+        "• Passwort ist das SSH-Passwort, das beim Einschalten von SSH festgelegt wurde.\n"
+        "• Achtung: sshd hat Root-Rechte. Schlüssel überleben keinen Neustart der NAS, deshalb Passwort.")),
     ("💾 Synology (DSM)", "Synology",
      {"auth": "password", "daemon_mode": "off", "remote_workdir": "/volume1",
       "bookmarks": [{"name": "Volume 1", "path": "/volume1"}]},
-     "• SSH in der Systemsteuerung unter „Terminal & SNMP“ einschalten.\n"
-     "• SSH-Benutzer: ein DSM-Konto aus der Gruppe „administrators“ (dein Anmeldename)."),
+     tr("• SSH in der Systemsteuerung unter „Terminal & SNMP“ einschalten.\n"
+        "• SSH-Benutzer: ein DSM-Konto aus der Gruppe „administrators“ (dein Anmeldename).")),
 ]
 
 
@@ -224,7 +226,7 @@ def sync_overlap(pair: dict[str, Any], others: list[dict[str, Any]],
         return p.get("kind") == "backup"
 
     if pair.get("source_profile") and _hit(remote_dirs(pair)):
-        return pair, "Server (Quelle und Ziel)"
+        return pair, tr("Server (Quelle und Ziel)")
     for o in others:
         if o.get("id") == pair.get("id"):
             continue

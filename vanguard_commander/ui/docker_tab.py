@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..i18n import tr
 from ..serverinfo import (
     COMPOSE_ACTIONS, DAEMON_CONTAINER, DOCKER_DF_CMD, DOCKER_PATH, DOCKER_PS_CMD, DOCKER_STATS_CMD, NO_DOCKER,
     compose_command, compose_projects, compose_scan_command, container_details, container_state, parse_compose_scan,
@@ -24,7 +25,7 @@ from ..serverinfo import (
 )
 from .theme import BLUE, GREEN, GREY, RED, YELLOW, button
 
-COLUMNS = ["Projekt / Container", "Zustand", "CPU", "RAM", "Image", "Ports"]
+COLUMNS = [tr("Projekt / Container"), tr("Zustand"), "CPU", "RAM", "Image", "Ports"]
 C_NAME, C_STATE, C_CPU, C_RAM, C_IMAGE, C_PORTS = range(6)
 COLORS = {"ok": GREEN, "warn": YELLOW, "crit": RED, "off": GREY}
 KEY, KIND = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
@@ -46,30 +47,30 @@ class DockerTab(QWidget):
         v.setContentsMargins(6, 6, 6, 6)
 
         bar = QHBoxLayout()
-        self.b_start = button("▶️ Starten", lambda: self.act("up"), bg="#2e7d32", fg="#ffffff",
-                              tip="Projekt: starten, geänderte Compose-Datei anwenden (docker compose up -d)\n"
-                                  "Container: starten (docker start)")
-        self.b_stop = button("⏹️ Stoppen", lambda: self.act("stop"), tip="Anhalten – nichts wird entfernt")
-        self.b_restart = button("🔄 Neustarten", lambda: self.act("restart"),
-                                tip="Neu starten. Änderungen an der Compose-Datei übernimmt nur „Starten“.")
-        self.b_update = button("⬇️ Aktualisieren", lambda: self.act("update"),
-                               tip="Neue Images laden und die Container damit neu erstellen (compose pull + up -d)")
-        self.b_logs = button("📡 Logs", self.logs, fg=YELLOW, tip="Letzte 200 Zeilen und live weiter (Doppelklick)")
-        self.b_shell = button("💻 Shell", self.shell, tip="Terminal im Container öffnen")
-        self.b_info = button("ℹ️ Details", self.details, tip="Rückgabewert, Neustarts, Netzwerke, Ordner, Variablen …")
-        self.b_remove = button("🗑️ Entfernen", self.remove, bg="#5a1e1e",
-                               tip="Projekt: Container stoppen und entfernen (compose down) – Volumes bleiben\n"
-                                   "Container: entfernen (mit Rückfrage)")
+        self.b_start = button(tr("▶️ Starten"), lambda: self.act("up"), bg="#2e7d32", fg="#ffffff",
+                              tip=tr("Projekt: starten, geänderte Compose-Datei anwenden (docker compose up -d)\n"
+                                     "Container: starten (docker start)"))
+        self.b_stop = button(tr("⏹️ Stoppen"), lambda: self.act("stop"), tip=tr("Anhalten – nichts wird entfernt"))
+        self.b_restart = button(tr("🔄 Neustarten"), lambda: self.act("restart"),
+                                tip=tr("Neu starten. Änderungen an der Compose-Datei übernimmt nur „Starten“."))
+        self.b_update = button(tr("⬇️ Aktualisieren"), lambda: self.act("update"),
+                               tip=tr("Neue Images laden und die Container damit neu erstellen (compose pull + up -d)"))
+        self.b_logs = button("📡 Logs", self.logs, fg=YELLOW, tip=tr("Letzte 200 Zeilen und live weiter (Doppelklick)"))
+        self.b_shell = button("💻 Shell", self.shell, tip=tr("Terminal im Container öffnen"))
+        self.b_info = button("ℹ️ Details", self.details, tip=tr("Rückgabewert, Neustarts, Netzwerke, Ordner, Variablen …"))
+        self.b_remove = button(tr("🗑️ Entfernen"), self.remove, bg="#5a1e1e",
+                               tip=tr("Projekt: Container stoppen und entfernen (compose down) – Volumes bleiben\n"
+                                      "Container: entfernen (mit Rückfrage)"))
         for b in (self.b_start, self.b_stop, self.b_restart, self.b_update, self.b_logs, self.b_shell, self.b_info,
                   self.b_remove):
             bar.addWidget(b)
         bar.addStretch()
-        bar.addWidget(button("➕ Compose-Datei …", self._add_compose_file, bg="#2c313a",
-                             tip="Compose-Datei von Hand hinzufügen (wird im Profil gemerkt).\nDateien in den Suchordnern "
-                                 "des Profils findet der Commander selbst."))
-        bar.addWidget(button("🧹 Aufräumen …", self.cleanup, bg="#3e4451",
-                             tip="Zeigt, was Platz belegt, und entfernt, was du auswählst"))
-        bar.addWidget(button("⚡", self.refresh_all, bg="#2c313a", tip="Neu laden und Compose-Dateien neu suchen (F5)"))
+        bar.addWidget(button(tr("➕ Compose-Datei …"), self._add_compose_file, bg="#2c313a",
+                             tip=tr("Compose-Datei von Hand hinzufügen (wird im Profil gemerkt).\nDateien in den Suchordnern "
+                                    "des Profils findet der Commander selbst.")))
+        bar.addWidget(button(tr("🧹 Aufräumen …"), self.cleanup, bg="#3e4451",
+                             tip=tr("Zeigt, was Platz belegt, und entfernt, was du auswählst")))
+        bar.addWidget(button("⚡", self.refresh_all, bg="#2c313a", tip=tr("Neu laden und Compose-Dateien neu suchen (F5)")))
         v.addLayout(bar)
 
         self.tree = QTreeWidget()
@@ -144,26 +145,26 @@ class DockerTab(QWidget):
         self._loading = False
         if res is not None and not res.ok and "permission denied" in res.err.lower() and not self._root:
             self._root = True                            # Benutzer ist nicht in der Gruppe docker → mit sudo
-            self.status.setText("Docker braucht hier sudo – „⚡“ fragt nach dem sudo-Passwort (oder den Benutzer auf dem "
-                                "Server in die Gruppe docker aufnehmen).")
+            self.status.setText(tr("Docker braucht hier sudo – „⚡“ fragt nach dem sudo-Passwort (oder den Benutzer auf dem "
+                                   "Server in die Gruppe docker aufnehmen)."))
             return self.refresh(quiet)
-        if res is None and self._root and "sudo-Passwort fehlt" in err:
+        if res is None and self._root and tr("sudo-Passwort fehlt") in err:
             return
         if res is not None and res.ok and NO_DOCKER in res.out:
             self.timer.stop()
             self._containers, self._projects = [], []
             self._rows.clear()
             self.tree.clear()
-            self.status.setText("Auf diesem Server ist kein Docker installiert. Programme, die ohne Docker laufen, findest "
-                                "du im Reiter „⚙️ Dienste“.")
+            self.status.setText(tr("Auf diesem Server ist kein Docker installiert. Programme, die ohne Docker laufen, findest "
+                                   "du im Reiter „⚙️ Dienste“."))
             self._update_buttons()
             return
         if res is None or not res.ok:
             msg = err or (res.text() if res else "")
             low = msg.lower()
             if "cannot connect to the docker daemon" in low or "is the docker daemon running" in low:
-                msg = "Docker ist installiert, läuft aber gerade nicht (Reiter „⚙️ Dienste“ → docker.service starten)."
-            self.status.setText(f"⚠️ {msg.splitlines()[0] if msg else 'Fehler'}")
+                msg = tr("Docker ist installiert, läuft aber gerade nicht (Reiter „⚙️ Dienste“ → docker.service starten).")
+            self.status.setText(f"⚠️ {msg.splitlines()[0] if msg else tr('Fehler')}")
             return
         self._containers = parse_docker_ps(res.out)
         self._rebuild()
@@ -263,11 +264,11 @@ class DockerTab(QWidget):
             f.setBold(True)
             it.setFont(C_NAME, f)
             if p["missing"]:
-                state, color = "Compose-Datei fehlt" + (f" · {up} von {len(mem)} laufen" if mem else ""), YELLOW
+                state, color = tr("Compose-Datei fehlt") + (tr(" · {0} von {1} laufen", up, len(mem)) if mem else ""), YELLOW
             elif not mem:
-                state, color = "nicht gestartet", GREY
+                state, color = tr("nicht gestartet"), GREY
             else:
-                state = f"{up} von {len(mem)} laufen"
+                state = tr("{0} von {1} laufen", up, len(mem))
                 color = RED if crit else GREEN if up == len(mem) else YELLOW if up else GREY
             it.setText(C_STATE, state)
             it.setForeground(C_STATE, QColor(color))
@@ -275,7 +276,7 @@ class DockerTab(QWidget):
             it.setToolTip(C_IMAGE, m("\n".join(p["files"])))
             it.setForeground(C_IMAGE, QColor(GREY))
         run = sum(c["state"] == "running" for c in self._containers)
-        self.status.setText(f"{len(self._containers)} Container, {run} laufen" +
+        self.status.setText(tr("{0} Container, {1} laufen", len(self._containers), run) +
                             (f"  ·  ⚠️ Problem: {', '.join(bad[:5])}" if bad else ""))
         self._update_buttons()
 
@@ -314,9 +315,9 @@ class DockerTab(QWidget):
         """vanguard-node ist die Verbindung, über die der Commander gerade spricht – nicht versehentlich kappen."""
         rest = [c for c in containers if c["name"] != DAEMON_CONTAINER]
         if len(rest) != len(containers):
-            QMessageBox.information(self, "Docker", f"„{DAEMON_CONTAINER}“ ist der Daemon dieser Verbindung und wird hier nicht "
-                                    f"{what}.\nDafür gibt es im Reiter „Dateien“ links „Neu bereitstellen“ und „Daemon "
-                                    "entfernen“.")
+            QMessageBox.information(self, "Docker", tr("„{0}“ ist der Daemon dieser Verbindung und wird hier nicht "
+                                    "{1}.\nDafür gibt es im Reiter „Dateien“ links „Neu bereitstellen“ und „Daemon "
+                                    "entfernen“.", DAEMON_CONTAINER, what))
         return rest
 
     def act(self, action: str):
@@ -324,12 +325,12 @@ class DockerTab(QWidget):
         if not projects and not containers:
             return
         if action in ("stop", "restart"):
-            containers = self._spare_daemon(projects, containers, "gestoppt" if action == "stop" else "neu gestartet")
+            containers = self._spare_daemon(projects, containers, tr("gestoppt") if action == "stop" else tr("neu gestartet"))
         if action in ("stop", "restart", "update") and projects:
             names = ", ".join(p["name"] for p in projects)
-            text = {"stop": "Alle Container werden angehalten (nichts wird entfernt).",
-                    "restart": "Alle Container werden neu gestartet (kurze Unterbrechung).",
-                    "update": "Neue Images werden geladen, geänderte Container neu erstellt (kurze Unterbrechung)."}[action]
+            text = {"stop": tr("Alle Container werden angehalten (nichts wird entfernt)."),
+                    "restart": tr("Alle Container werden neu gestartet (kurze Unterbrechung)."),
+                    "update": tr("Neue Images werden geladen, geänderte Container neu erstellt (kurze Unterbrechung).")}[action]
             if QMessageBox.question(self, COMPOSE_ACTIONS[action][0], f"{names}: {COMPOSE_ACTIONS[action][0]}?\n\n{text}") \
                     != QMessageBox.StandardButton.Yes:
                 return
@@ -343,9 +344,9 @@ class DockerTab(QWidget):
                 if (p := self._project_of(c)) is not None:
                     self.compose(p, "update", c["service"])
             if loose:
-                QMessageBox.information(self, "Aktualisieren", "Ohne Compose gestartet: " + ", ".join(loose) + "\n\nSolche "
+                QMessageBox.information(self, tr("Aktualisieren"), tr("Ohne Compose gestartet: ") + ", ".join(loose) + tr("\n\nSolche "
                                         "Container behalten ihr Image, bis sie mit demselben „docker run“ neu erstellt "
-                                        "werden – das kann der Commander nicht erraten.")
+                                        "werden – das kann der Commander nicht erraten."))
             return
         verb = "start" if action == "up" else action
         names = [c["name"] for c in containers]
@@ -360,7 +361,7 @@ class DockerTab(QWidget):
     def _docker(self, verb: str, names: list[str]):
         def done(res, err):
             if res is None or not res.ok:
-                QMessageBox.warning(self, "Docker", (err or res.text()).strip()[:1500] or "Fehlgeschlagen")
+                QMessageBox.warning(self, "Docker", (err or res.text()).strip()[:1500] or tr("Fehlgeschlagen"))
             self.refresh(quiet=True)
 
         self._cmd(f"{DOCKER_PATH}docker {verb} " + " ".join(shlex.quote(n) for n in names),
@@ -376,7 +377,7 @@ class DockerTab(QWidget):
             return
         title = f"{label} · {p['name']}" + (f" / {service}" if service else "")
         if action != "logs_f":
-            self.main.log(f"Compose: {title} (Ausgabe im eigenen Fenster)")
+            self.main.log(tr("Compose: {0} (Ausgabe im eigenen Fenster)", title))
         self.main.open_live(title, cmd, as_root=self._root,
                             on_finished=None if action == "logs_f" else lambda _rc: self.refresh_all())
 
@@ -414,16 +415,16 @@ class DockerTab(QWidget):
 
     def remove(self):
         projects, containers = self.targets()
-        containers = self._spare_daemon(projects, containers, "entfernt")
+        containers = self._spare_daemon(projects, containers, tr("entfernt"))
         gone = [p for p in projects if not self._members(p)]
         for p in gone:
             self._forget_file(p)
         projects = [p for p in projects if p not in gone]
         if not projects and not containers:
             return
-        lines = [f"🧩 {p['name']} – {len(self._members(p))} Container" for p in projects] + [c["name"] for c in containers]
-        if QMessageBox.warning(self, "Entfernen", "Diese Container stoppen und entfernen?\n\n" + "\n".join(lines) +
-                               "\n\nVolumes, Ordner und Images bleiben. Daten, die nur im Container liegen, sind danach weg.",
+        lines = [tr("🧩 {0} – {1} Container", p['name'], len(self._members(p))) for p in projects] + [c["name"] for c in containers]
+        if QMessageBox.warning(self, tr("Entfernen"), tr("Diese Container stoppen und entfernen?\n\n") + "\n".join(lines) +
+                               tr("\n\nVolumes, Ordner und Images bleiben. Daten, die nur im Container liegen, sind danach weg."),
                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -437,8 +438,8 @@ class DockerTab(QWidget):
         files = self.main.current_profile().get("compose_files", [])
         mine = [f for f in p["files"] if f in files]
         if not mine:
-            QMessageBox.information(self, "Entfernen", f"„{p['name']}“ läuft nicht – es gibt keine Container zum Entfernen. Die "
-                                    "Compose-Datei bleibt auf dem Server.")
+            QMessageBox.information(self, tr("Entfernen"), tr("„{0}“ läuft nicht – es gibt keine Container zum Entfernen. Die "
+                                    "Compose-Datei bleibt auf dem Server.", p['name']))
             return
         for f in mine:
             files.remove(f)
@@ -452,12 +453,12 @@ class DockerTab(QWidget):
 
         def done(res, err):
             if res is None or not res.ok:
-                QMessageBox.warning(self, "Aufräumen", err or res.text())
+                QMessageBox.warning(self, tr("Aufräumen"), err or res.text())
                 return
             stopped = [c["name"] for c in self._containers if c["state"] in ("exited", "created", "dead")]
             dlg = CleanupDialog(self, res.out, stopped)
             if dlg.exec() and dlg.command() and b is self.main.backend:
-                self.main.open_live("Docker aufräumen", dlg.command(), as_root=self._root,
+                self.main.open_live(tr("Docker aufräumen"), dlg.command(), as_root=self._root,
                                     on_finished=lambda _rc: self.refresh(quiet=True))
 
         self._cmd(DOCKER_DF_CMD, show=False, timeout=120, on_done=done)
@@ -466,12 +467,12 @@ class DockerTab(QWidget):
         name = self.main.current_profile_name()
         if not name or self.main.backend is None:
             return
-        path, ok = QInputDialog.getText(self, "Compose-Datei", "Pfad auf dem Server:", text="/opt/docker-compose.yml")
+        path, ok = QInputDialog.getText(self, tr("Compose-Datei"), tr("Pfad auf dem Server:"), text="/opt/docker-compose.yml")
         path = path.strip()
         if not ok or not path:
             return
         if not path.startswith("/"):
-            QMessageBox.information(self, "Compose-Datei", "Bitte den vollen Pfad angeben (beginnt mit /).")
+            QMessageBox.information(self, tr("Compose-Datei"), tr("Bitte den vollen Pfad angeben (beginnt mit /)."))
             return
         files = self.main.config.profiles[name].setdefault("compose_files", [])
         if path not in files:
@@ -484,11 +485,11 @@ class DockerTab(QWidget):
         if not projects and not containers:
             return
         m = QMenu(self)
-        m.addAction("▶️ Starten", lambda: self.act("up"))
-        m.addAction("⏹️ Stoppen", lambda: self.act("stop"))
-        m.addAction("🔄 Neustarten", lambda: self.act("restart"))
+        m.addAction(tr("▶️ Starten"), lambda: self.act("up"))
+        m.addAction(tr("⏹️ Stoppen"), lambda: self.act("stop"))
+        m.addAction(tr("🔄 Neustarten"), lambda: self.act("restart"))
         if self.b_update.isEnabled():
-            m.addAction("⬇️ Aktualisieren", lambda: self.act("update"))
+            m.addAction(tr("⬇️ Aktualisieren"), lambda: self.act("update"))
         m.addSeparator()
         m.addAction("📡 Logs", self.logs)
         if self.b_shell.isEnabled():
@@ -498,12 +499,12 @@ class DockerTab(QWidget):
         if len(projects) == 1 and not containers and projects[0]["files"] and not projects[0]["missing"]:
             p = projects[0]
             m.addSeparator()
-            m.addAction("🔨 Neu bauen und starten", lambda: self.compose(p, "build"))
+            m.addAction(tr("🔨 Neu bauen und starten"), lambda: self.compose(p, "build"))
             for f in p["files"]:
-                m.addAction(f"✏️ {f.rsplit('/', 1)[-1]} bearbeiten", lambda f=f: self.main.files.edit_file(True, {"full": f}))
-            m.addAction("✔ Compose-Datei prüfen", lambda: self.compose(p, "check"))
+                m.addAction(tr("✏️ {0} bearbeiten", f.rsplit('/', 1)[-1]), lambda f=f: self.main.files.edit_file(True, {"full": f}))
+            m.addAction(tr("✔ Compose-Datei prüfen"), lambda: self.compose(p, "check"))
         m.addSeparator()
-        m.addAction("🗑️ Entfernen", self.remove)
+        m.addAction(tr("🗑️ Entfernen"), self.remove)
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
 
@@ -516,12 +517,12 @@ class DetailsDialog(QDialog):
         self.resize(900, 620)
         v = QVBoxLayout(self)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Was", "Wert"])
+        self.tree.setHeaderLabels([tr("Was"), tr("Wert")])
         self.tree.header().resizeSection(0, 280)
         self.tree.itemDoubleClicked.connect(self._show_value)
-        self.tree.setToolTip("Doppelklick zeigt den ganzen Wert zum Kopieren")
+        self.tree.setToolTip(tr("Doppelklick zeigt den ganzen Wert zum Kopieren"))
         v.addWidget(self.tree)
-        self.secrets = QCheckBox("Passwörter und Schlüssel in den Umgebungsvariablen zeigen")
+        self.secrets = QCheckBox(tr("Passwörter und Schlüssel in den Umgebungsvariablen zeigen"))
         self.secrets.toggled.connect(lambda _on: self.fill())
         v.addWidget(self.secrets)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -558,35 +559,35 @@ class CleanupDialog(QDialog):
     def __init__(self, parent, df: str, stopped: list[str]):
         super().__init__(parent)
         self.stopped = stopped
-        self.setWindowTitle("Docker aufräumen")
+        self.setWindowTitle(tr("Docker aufräumen"))
         self.resize(680, 420)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel("So viel Platz belegt Docker gerade („RECLAIMABLE“ = wird nicht benutzt):"))
+        v.addWidget(QLabel(tr("So viel Platz belegt Docker gerade („RECLAIMABLE“ = wird nicht benutzt):")))
         view = QPlainTextEdit(df.strip())
         view.setReadOnly(True)
         view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         view.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
         view.setFixedHeight(130)
         v.addWidget(view)
-        self.dangling = QCheckBox("Alte Image-Fassungen ohne Namen (bleiben nach jedem Aktualisieren übrig)")
+        self.dangling = QCheckBox(tr("Alte Image-Fassungen ohne Namen (bleiben nach jedem Aktualisieren übrig)"))
         self.dangling.setChecked(True)
-        self.cache = QCheckBox("Zwischenspeicher vom Bauen eigener Images")
+        self.cache = QCheckBox(tr("Zwischenspeicher vom Bauen eigener Images"))
         self.cache.setChecked(True)
-        self.images = QCheckBox("Alle Images, die gerade kein Container benutzt (müssten später neu geladen werden)")
-        self.nets = QCheckBox("Unbenutzte Netzwerke")
-        names = ", ".join(stopped[:6]) + (f" und {len(stopped) - 6} weitere" if len(stopped) > 6 else "")
-        self.containers = QCheckBox(f"{len(stopped)} gestoppte Container: {names}" if stopped else "Gestoppte Container: keine")
+        self.images = QCheckBox(tr("Alle Images, die gerade kein Container benutzt (müssten später neu geladen werden)"))
+        self.nets = QCheckBox(tr("Unbenutzte Netzwerke"))
+        names = ", ".join(stopped[:6]) + (tr(" und {0} weitere", len(stopped) - 6) if len(stopped) > 6 else "")
+        self.containers = QCheckBox(tr("{0} gestoppte Container: {1}", len(stopped), names) if stopped else tr("Gestoppte Container: keine"))
         self.containers.setEnabled(bool(stopped))
         self.containers.setToolTip("\n".join(stopped))
         for c in (self.dangling, self.cache, self.images, self.nets, self.containers):
             v.addWidget(c)
-        note = QLabel("Volumes – also deine Daten – fasst der Commander hier nie an.")
+        note = QLabel(tr("Volumes – also deine Daten – fasst der Commander hier nie an."))
         note.setStyleSheet(f"color: {GREEN};")
         v.addWidget(note)
         v.addStretch()
         bb = QDialogButtonBox()
-        bb.addButton("Aufräumen", QDialogButtonBox.ButtonRole.AcceptRole)
-        bb.addButton("Abbrechen", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.addButton(tr("Aufräumen"), QDialogButtonBox.ButtonRole.AcceptRole)
+        bb.addButton(tr("Abbrechen"), QDialogButtonBox.ButtonRole.RejectRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)

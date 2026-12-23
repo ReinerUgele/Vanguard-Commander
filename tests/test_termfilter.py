@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
 
 from vanguard_commander.termfilter import AcsTranslator  # noqa: E402
 

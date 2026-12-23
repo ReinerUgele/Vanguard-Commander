@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 
+from .i18n import tr
 from . import paths
 
 SERVICE = "VanguardCommander Tresor"
@@ -31,10 +32,10 @@ class RememberError(Exception):
 def method() -> str:
     """Name des Verfahrens oder "" wenn auf diesem System nicht verfügbar."""
     if sys.platform.startswith("win"):
-        return "Windows-Anmeldung (DPAPI)"
+        return tr("Windows-Anmeldung (DPAPI)")
     if sys.platform == "darwin":
-        return "macOS-Schlüsselbund" if shutil.which("security") else ""
-    return "Linux-Schlüsselbund (secret-tool)" if shutil.which("secret-tool") else ""
+        return tr("macOS-Schlüsselbund") if shutil.which("security") else ""
+    return tr("Linux-Schlüsselbund (secret-tool)") if shutil.which("secret-tool") else ""
 
 
 def available() -> bool:
@@ -76,7 +77,7 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     CRYPTPROTECT_UI_FORBIDDEN = 0x01
     desc = "Vanguard Commander" if protect else None
     if not fn(ctypes.byref(inp), desc, ctypes.byref(ent), None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
-        raise RememberError(f"DPAPI-Fehler {ctypes.get_last_error()}")
+        raise RememberError(tr("DPAPI-Fehler {0}", ctypes.get_last_error()))
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
@@ -90,7 +91,7 @@ def _run(args: list[str], stdin: str | None = None) -> subprocess.CompletedProce
 
 def save(password: str) -> None:
     if not password:
-        raise RememberError("Leeres Passwort")
+        raise RememberError(tr("Leeres Passwort"))
     if sys.platform.startswith("win"):
         blob = _dpapi(password.encode("utf-8"), protect=True)
         paths.write_private(_win_file(), base64.b64encode(blob))
@@ -100,9 +101,9 @@ def save(password: str) -> None:
     elif shutil.which("secret-tool"):
         r = _run(["secret-tool", "store", "--label", SERVICE, "service", SERVICE, "account", ACCOUNT], stdin=password)
     else:
-        raise RememberError("Auf diesem System ist kein Schlüsselbund verfügbar.")
+        raise RememberError(tr("Auf diesem System ist kein Schlüsselbund verfügbar."))
     if r.returncode != 0:
-        raise RememberError((r.stderr or r.stdout).strip() or "Speichern fehlgeschlagen")
+        raise RememberError((r.stderr or r.stdout).strip() or tr("Speichern fehlgeschlagen"))
 
 
 def load() -> str | None:

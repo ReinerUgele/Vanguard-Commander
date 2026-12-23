@@ -16,6 +16,7 @@ from PyQt6.QtCore import QEvent, QRect, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QShortcut
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QTabWidget, QVBoxLayout, QWidget
 
+from ..i18n import tr
 from ..termfilter import AcsTranslator
 from .theme import button
 
@@ -377,10 +378,10 @@ class TerminalWidget(QWidget):
 
     def contextMenuEvent(self, ev):
         m = QMenu(self)
-        a_copy = m.addAction("Kopieren")
+        a_copy = m.addAction(tr("Kopieren"))
         a_copy.setEnabled(bool(self.selected_text()))
         a_copy.triggered.connect(self.copy_selection)
-        m.addAction("Einfügen").triggered.connect(self.paste)
+        m.addAction(tr("Einfügen")).triggered.connect(self.paste)
         m.exec(ev.globalPos())
 
 
@@ -393,7 +394,7 @@ class TerminalSession(QWidget):
         super().__init__()
         self.chan = None
         self.reader: ShellReader | None = None
-        self.label = "neu"
+        self.label = tr("neu")
         self.pending = ""            # Befehl, der gleich nach dem Start eingegeben wird
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -458,18 +459,18 @@ class TerminalTab(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(6, 6, 6, 6)
         bar = QHBoxLayout()
-        bar.addWidget(button("➕ Neues Terminal", lambda: self.new_session(), bg="#2e7d32", fg="#ffffff",
-                             tip="Weitere Sitzung als Reiter (Strg+Umschalt+T)"))
-        bar.addWidget(button("🔄 Neu verbinden", self.restart_current, bg="#3e4451",
-                             tip="Aktuelle Sitzung neu starten"))
-        bar.addWidget(button("🔑 sudo-Passwort senden", self.send_sudo_password, bg="#2b2d42", fg="#e5c07b",
-                             tip="Schickt das gespeicherte sudo-Passwort an die laufende Abfrage (aus dem Tresor)."))
-        bar.addWidget(button("📋 Kopieren", lambda: self.term and self.term.copy_selection(), bg="#2c313a", tip="Markierten Text kopieren"))
-        bar.addWidget(button("📥 Einfügen", lambda: self.term and self.term.paste(), bg="#2c313a", tip="Zwischenablage ins Terminal einfügen"))
-        bar.addWidget(button("A−", lambda: self._font(-1), bg="#2c313a", tip="Schrift kleiner"))
-        bar.addWidget(button("A+", lambda: self._font(+1), bg="#2c313a", tip="Schrift größer"))
+        bar.addWidget(button(tr("➕ Neues Terminal"), lambda: self.new_session(), bg="#2e7d32", fg="#ffffff",
+                             tip=tr("Weitere Sitzung als Reiter (Strg+Umschalt+T)")))
+        bar.addWidget(button(tr("🔄 Neu verbinden"), self.restart_current, bg="#3e4451",
+                             tip=tr("Aktuelle Sitzung neu starten")))
+        bar.addWidget(button(tr("🔑 sudo-Passwort senden"), self.send_sudo_password, bg="#2b2d42", fg="#e5c07b",
+                             tip=tr("Schickt das gespeicherte sudo-Passwort an die laufende Abfrage (aus dem Tresor).")))
+        bar.addWidget(button(tr("📋 Kopieren"), lambda: self.term and self.term.copy_selection(), bg="#2c313a", tip=tr("Markierten Text kopieren")))
+        bar.addWidget(button(tr("📥 Einfügen"), lambda: self.term and self.term.paste(), bg="#2c313a", tip=tr("Zwischenablage ins Terminal einfügen")))
+        bar.addWidget(button("A−", lambda: self._font(-1), bg="#2c313a", tip=tr("Schrift kleiner")))
+        bar.addWidget(button("A+", lambda: self._font(+1), bg="#2c313a", tip=tr("Schrift größer")))
         bar.addStretch()
-        self.status = QLabel("Keine Sitzung")
+        self.status = QLabel(tr("Keine Sitzung"))
         self.status.setStyleSheet("color: #5c6370;")
         bar.addWidget(self.status)
         v.addLayout(bar)
@@ -517,7 +518,7 @@ class TerminalTab(QWidget):
     def _conn(self):
         conn = self.main.conn
         if conn is None or not conn.is_alive():
-            QMessageBox.information(self, "Terminal", "Bitte zuerst mit einem Server verbinden.")
+            QMessageBox.information(self, "Terminal", tr("Bitte zuerst mit einem Server verbinden."))
             return None
         return conn
 
@@ -543,7 +544,7 @@ class TerminalTab(QWidget):
         try:
             sess.start(conn)
         except Exception as exc:  # noqa: BLE001
-            self.status.setText(f"Fehler: {exc}")
+            self.status.setText(tr("Fehler: {0}", exc))
             return
         if sess.pending:
             command, sess.pending = sess.pending, ""
@@ -560,8 +561,8 @@ class TerminalTab(QWidget):
         w = self.sessions.widget(idx)
         if not isinstance(w, TerminalSession):
             return
-        if w.is_running() and QMessageBox.question(self, "Terminal schließen",
-                                                   "Laufende Sitzung beenden?") != QMessageBox.StandardButton.Yes:
+        if w.is_running() and QMessageBox.question(self, tr("Terminal schließen"),
+                                                   tr("Laufende Sitzung beenden?")) != QMessageBox.StandardButton.Yes:
             return
         w.stop()
         self.sessions.removeTab(idx)
@@ -580,10 +581,10 @@ class TerminalTab(QWidget):
     def _update_status(self) -> None:
         running = sum(s.is_running() for s in self._all())
         if not self.sessions.count():
-            self.status.setText("Keine Sitzung")
+            self.status.setText(tr("Keine Sitzung"))
             self.status.setStyleSheet("color: #5c6370;")
         else:
-            self.status.setText(f"{running} von {self.sessions.count()} Sitzung(en) aktiv")
+            self.status.setText(tr("{0} von {1} Sitzung(en) aktiv", running, self.sessions.count()))
             self.status.setStyleSheet(f"color: {'#98c379' if running else '#e5c07b'};")
 
     def refresh_privacy(self) -> None:
@@ -603,7 +604,7 @@ class TerminalTab(QWidget):
         cur = self.current
         if cur is None or not cur.is_running():
             return
-        pw = self.main.secret("sudo_password", "sudo-Passwort (wird an die Abfrage im Terminal geschickt)")
+        pw = self.main.secret("sudo_password", tr("sudo-Passwort (wird an die Abfrage im Terminal geschickt)"))
         if pw:
             cur.send(pw.encode("utf-8") + b"\r")
         cur.term.setFocus()

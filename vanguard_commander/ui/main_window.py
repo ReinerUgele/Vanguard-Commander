@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from ..i18n import decimal, tr
 from .. import APP_TITLE, HOMEPAGE, LICENSE_NAME, RELEASE, VERSION, deploy, keys, paths, remember, serverinfo, updates
 from ..backends import SshBackend
 from ..config import AppConfig, effective_key_path
@@ -49,9 +50,10 @@ class MainWindow(QMainWindow):
         self._session_secrets: dict[tuple[str, str], str] = {}
         self._connecting = False
         self.masker = Masker()                 # Datenschutz-Modus (nur Anzeige)
-        self._status_raw = ("⚪ Getrennt", GREY)
+        self._status_raw = (tr("⚪ Getrennt"), GREY)
         self._mode_raw = ("", "", "")          # Text, Farbe, Tooltip
         self._quitting = False
+        self.restart_wanted = False
         self._update: dict | None = None       # neuere Version auf GitHub
         self._build()
         self.tray = Tray(self)
@@ -78,15 +80,15 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(root)
         v.setContentsMargins(6, 6, 6, 6)
         hdr = QHBoxLayout()
-        hdr.addWidget(QLabel("<b>Profil:</b>"))
+        hdr.addWidget(QLabel(tr("<b>Profil:</b>")))
         self.prof_combo = QComboBox()
         self.prof_combo.setMinimumWidth(180)
         self._fill_profiles(self.config.active_profile)
         self.prof_combo.currentTextChanged.connect(self._profile_changed)
         hdr.addWidget(self.prof_combo)
-        hdr.addWidget(button("⚡ Verbinden", self.connect_node, bg="#2e7d32", fg="#ffffff", tip="Mit dem gewählten Profil verbinden (Strg+K)"))
-        hdr.addWidget(button("🔌 Trennen", self.disconnect_node, bg="#8b1e1e", fg="#ffffff", tip="Verbindung trennen (Strg+Umschalt+K)"))
-        self.status_lbl = QLabel("⚪ Getrennt")
+        hdr.addWidget(button(tr("⚡ Verbinden"), self.connect_node, bg="#2e7d32", fg="#ffffff", tip=tr("Mit dem gewählten Profil verbinden (Strg+K)")))
+        hdr.addWidget(button(tr("🔌 Trennen"), self.disconnect_node, bg="#8b1e1e", fg="#ffffff", tip=tr("Verbindung trennen (Strg+Umschalt+K)")))
+        self.status_lbl = QLabel(tr("⚪ Getrennt"))
         self.status_lbl.setFont(QFont(self.font().family(), 10, QFont.Weight.Bold))
         hdr.addWidget(self.status_lbl)
         self.mode_lbl = QLabel("")
@@ -95,21 +97,21 @@ class MainWindow(QMainWindow):
         self.stat_lbl.setStyleSheet("margin-left: 10px;")
         hdr.addWidget(self.stat_lbl)
         hdr.addStretch()
-        self.update_btn = button("⬆ Neue Version", self._show_update, bg="#2e7d32", fg="#ffffff",
-                                 tip="Auf GitHub gibt es eine neuere Version")
+        self.update_btn = button(tr("⬆ Neue Version"), self._show_update, bg="#2e7d32", fg="#ffffff",
+                                 tip=tr("Auf GitHub gibt es eine neuere Version"))
         self.update_btn.setVisible(False)
         hdr.addWidget(self.update_btn)
         self.key_lbl = QLabel("")
         self.key_lbl.setStyleSheet(f"color: {YELLOW};")
         hdr.addWidget(self.key_lbl)
         self.privacy_btn = button("🕶️", None, bg="#2c313a",
-                                  tip="Datenschutz-Modus für Screenshots (Strg+Umschalt+P): blendet Servernamen, "
-                                      "IP-Adressen, Benutzer, Profilnamen und lokale Ordner aus")
+                                  tip=tr("Datenschutz-Modus für Screenshots (Strg+Umschalt+P): blendet Servernamen, "
+                                         "IP-Adressen, Benutzer, Profilnamen und lokale Ordner aus"))
         self.privacy_btn.setCheckable(True)
         self.privacy_btn.toggled.connect(self.set_privacy)
         hdr.addWidget(self.privacy_btn)
-        hdr.addWidget(button("⚙️ Einstellungen", self.open_settings, bg="#2c313a", tip="Strg+,"))
-        hdr.addWidget(button("❓", self.show_help, bg="#2c313a", tip="Tastenkürzel (F1)"))
+        hdr.addWidget(button(tr("⚙️ Einstellungen"), self.open_settings, bg="#2c313a", tip=tr("Strg+,")))
+        hdr.addWidget(button("❓", self.show_help, bg="#2c313a", tip=tr("Tastenkürzel (F1)")))
         v.addLayout(hdr)
 
         self.tabs = QTabWidget()
@@ -120,13 +122,13 @@ class MainWindow(QMainWindow):
         self.log_tab = LogTab(self)
         self.sync_tab = SyncTab(self)
         self.services = ServicesTab(self)
-        self.tabs.addTab(self.files, "📁 Dateien")
+        self.tabs.addTab(self.files, tr("📁 Dateien"))
         self.tabs.addTab(self.docker, "🐳 Docker")
         self.tabs.addTab(self.firewall, "🔥 Firewall")
         self.tabs.addTab(self.terminal, "💻 Terminal")
-        self.tabs.addTab(self.log_tab, "📋 Protokoll")
+        self.tabs.addTab(self.log_tab, tr("📋 Protokoll"))
         self.tabs.addTab(self.sync_tab, "🔁 Sync")
-        self.tabs.addTab(self.services, "⚙️ Dienste")
+        self.tabs.addTab(self.services, tr("⚙️ Dienste"))
         self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs)
         self._update_key_label()
@@ -159,51 +161,51 @@ class MainWindow(QMainWindow):
             self.files.focus_table(False)
 
     def show_help(self):
-        mod = "Cmd" if sys.platform == "darwin" else "Strg"
+        mod = "Cmd" if sys.platform == "darwin" else tr("Strg")
         rows = [
-            ("Allgemein", ""),
-            (f"{mod}+K / {mod}+Umschalt+K", "Verbinden / Trennen"),
-            (f"{mod}+P", "Profil wählen"),
-            (f"{mod}+1 … 7", "Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync, Dienste"),
-            (f"{mod}+Bild↑ / Bild↓", "Vorheriger / nächster Reiter (auch aus dem Terminal)"),
-            (f"{mod}+,", "Einstellungen"),
-            (f"{mod}+Umschalt+P", "Datenschutz-Modus für Screenshots ein/aus"),
-            ("F5", "Aktualisieren"),
-            ("Dateien", ""),
-            ("Tab", "Zwischen lokal und Server wechseln"),
-            ("Enter / Rücktaste / Alt+↑", "Öffnen / eine Ebene höher"),
-            ("F2", "Umbenennen"),
-            ("F4 / Umschalt+F4", "Im Editor öffnen / neue Datei"),
-            (f"{mod}+→ / {mod}+←", "Hochladen (links → Server) / Herunterladen (Server → links)"),
-            ("F6 / Umschalt+F6", "Auswahl zur anderen Seite kopieren / verschieben"),
-            ("Ziehen / mit Umschalt ziehen", "Kopieren / verschieben"),
-            (f"{mod}+X / {mod}+C, dann {mod}+V", "Auf dem Server ausschneiden / kopieren und einfügen (ohne Netz)"),
-            ("F7", "Neuer Ordner"),
-            ("Entf / F8", "Löschen (lokal: Papierkorb)"),
-            (f"{mod}+L / {mod}+F", "Pfadfeld / Filter (Esc zurück zur Liste)"),
-            (f"{mod}+F, Begriff, Enter", "In allen Unterordnern suchen – Treffer im eigenen Fenster (* und ? als Platzhalter)"),
-            ("Doppelklick auf einen Treffer", "Zum Ordner wechseln und die Datei markieren"),
-            (f"{mod}+Umschalt+C", "Pfad der Auswahl kopieren"),
-            ("Alt+L", "Laufwerk / Ort wählen (links)"),
-            (f"{mod}+A", "Alles markieren"),
+            (tr("Allgemein"), ""),
+            (tr("{0}+K / {1}+Umschalt+K", mod, mod), tr("Verbinden / Trennen")),
+            (f"{mod}+P", tr("Profil wählen")),
+            (f"{mod}+1 … 7", tr("Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync, Dienste")),
+            (tr("{0}+Bild↑ / Bild↓", mod), tr("Vorheriger / nächster Reiter (auch aus dem Terminal)")),
+            (f"{mod}+,", tr("Einstellungen")),
+            (tr("{0}+Umschalt+P", mod), tr("Datenschutz-Modus für Screenshots ein/aus")),
+            ("F5", tr("Aktualisieren")),
+            (tr("Dateien"), ""),
+            ("Tab", tr("Zwischen lokal und Server wechseln")),
+            (tr("Enter / Rücktaste / Alt+↑"), tr("Öffnen / eine Ebene höher")),
+            ("F2", tr("Umbenennen")),
+            (tr("F4 / Umschalt+F4"), tr("Im Editor öffnen / neue Datei")),
+            (f"{mod}+→ / {mod}+←", tr("Hochladen (links → Server) / Herunterladen (Server → links)")),
+            (tr("F6 / Umschalt+F6"), tr("Auswahl zur anderen Seite kopieren / verschieben")),
+            (tr("Ziehen / mit Umschalt ziehen"), tr("Kopieren / verschieben")),
+            (tr("{0}+X / {1}+C, dann {2}+V", mod, mod, mod), tr("Auf dem Server ausschneiden / kopieren und einfügen (ohne Netz)")),
+            ("F7", tr("Neuer Ordner")),
+            (tr("Entf / F8"), tr("Löschen (lokal: Papierkorb)")),
+            (f"{mod}+L / {mod}+F", tr("Pfadfeld / Filter (Esc zurück zur Liste)")),
+            (tr("{0}+F, Begriff, Enter", mod), tr("In allen Unterordnern suchen – Treffer im eigenen Fenster (* und ? als Platzhalter)")),
+            (tr("Doppelklick auf einen Treffer"), tr("Zum Ordner wechseln und die Datei markieren")),
+            (tr("{0}+Umschalt+C", mod), tr("Pfad der Auswahl kopieren")),
+            ("Alt+L", tr("Laufwerk / Ort wählen (links)")),
+            (f"{mod}+A", tr("Alles markieren")),
             ("Terminal", ""),
-            (f"{mod}+Umschalt+T / W", "Neues Terminal / Terminal schließen"),
-            ("Maus markieren, " + ("Cmd+C / Cmd+V" if mod == "Cmd" else "Strg+Umschalt+C / V"), "Kopieren / Einfügen"),
-            ("Umschalt+Bild↑ / ↓, Mausrad", "Zurückblättern"),
-            ("Alle anderen Tasten", "gehen an den Server (Strg+C, F-Tasten, Tab …)"),
+            (tr("{0}+Umschalt+T / W", mod), tr("Neues Terminal / Terminal schließen")),
+            (tr("Maus markieren, ") + ("Cmd+C / Cmd+V" if mod == "Cmd" else tr("Strg+Umschalt+C / V")), tr("Kopieren / Einfügen")),
+            (tr("Umschalt+Bild↑ / ↓, Mausrad"), tr("Zurückblättern")),
+            (tr("Alle anderen Tasten"), tr("gehen an den Server (Strg+C, F-Tasten, Tab …)")),
         ]
         html_rows = "".join(
             f"<tr><td colspan=2><br><b style='color:{GREEN};'>{a}</b></td></tr>" if not b else
             f"<tr><td style='padding-right:18px;'><code>{a}</code></td><td>{b}</td></tr>" for a, b in rows)
         box = QMessageBox(self)
-        box.setWindowTitle("Tastenkürzel")
+        box.setWindowTitle(tr("Tastenkürzel"))
         box.setTextFormat(Qt.TextFormat.RichText)
         from ..applog import log_file
-        box.setText(f"<table>{html_rows}</table><p style='color:{GREY};'>Version {VERSION} {RELEASE} · Logdatei: "
-                    f"{self.masker.text(str(log_file()))}</p>"
-                    f"<p style='color:{GREY};'>Vanguard Commander ist freie Software ({LICENSE_NAME}) und wird "
-                    f"<b>ohne jede Gewährleistung</b> bereitgestellt. Quellcode und Lizenz: "
-                    f"<a href='{HOMEPAGE}' style='color:{GREEN};'>{HOMEPAGE}</a></p>")
+        box.setText(tr("<table>{0}</table><p style='color:{1};'>Version {2} {3} · Logdatei: "
+                       "{4}</p>"
+                       "<p style='color:{5};'>Vanguard Commander ist freie Software ({6}) und wird "
+                       "<b>ohne jede Gewährleistung</b> bereitgestellt. Quellcode und Lizenz: "
+                       "<a href='{7}' style='color:{8};'>{9}</a></p>", html_rows, GREY, VERSION, RELEASE, self.masker.text(str(log_file())), GREY, LICENSE_NAME, HOMEPAGE, GREEN, HOMEPAGE))
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         box.exec()
 
@@ -216,9 +218,9 @@ class MainWindow(QMainWindow):
         self.prof_combo.blockSignals(False)
 
     def _first_start(self):
-        QMessageBox.information(self, APP_TITLE, "Willkommen! Lege zuerst ein Server-Profil an "
+        QMessageBox.information(self, APP_TITLE, tr("Willkommen! Lege zuerst ein Server-Profil an "
                                 "(Host, SSH-Benutzer). Danach kannst du den SSH-Schlüssel hinterlegen, "
-                                "damit kein Passwort mehr nötig ist.")
+                                "damit kein Passwort mehr nötig ist."))
         self.open_settings()
 
     # ================================================================== Profil
@@ -241,7 +243,7 @@ class MainWindow(QMainWindow):
         if not prof:
             self.key_lbl.setText("")
         elif prof.get("auth") == "password":
-            self.key_lbl.setText("🔒 Anmeldung per Passwort")
+            self.key_lbl.setText(tr("🔒 Anmeldung per Passwort"))
         else:
             self.key_lbl.setText(f"🔑 {keys.describe_key(effective_key_path(prof))}")
 
@@ -265,7 +267,7 @@ class MainWindow(QMainWindow):
     def privacy_terms(self) -> list[tuple[str, str]]:
         pairs: list[tuple[str, str]] = []
         for name, prof in self.config.profiles.items():
-            pairs += [(name, "Mein Server"), (prof.get("host", ""), "server.example.com"),
+            pairs += [(name, tr("Mein Server")), (prof.get("host", ""), "server.example.com"),
                       (prof.get("ssh_user", ""), "admin")]
         if self.conn is not None and self.conn.home:
             pairs.append((self.conn.home, "/home/admin"))
@@ -311,7 +313,7 @@ class MainWindow(QMainWindow):
                     return v
                 except VaultError:
                     remember.clear()
-                    self.log("Das gemerkte Master-Passwort passt nicht mehr – bitte neu eingeben.", error=True)
+                    self.log(tr("Das gemerkte Master-Passwort passt nicht mehr – bitte neu eingeben."), error=True)
             err = ""
             for _ in range(3):
                 dlg = MasterPasswordDialog(parent, create=False, error=err)
@@ -332,7 +334,7 @@ class MainWindow(QMainWindow):
         try:
             v.create(dlg.password())
         except VaultError as exc:
-            QMessageBox.warning(parent, "Tresor", str(exc))
+            QMessageBox.warning(parent, tr("Tresor"), str(exc))
             return None
         self._apply_remember(dlg, parent)
         return v
@@ -342,9 +344,9 @@ class MainWindow(QMainWindow):
             return
         try:
             remember.save(dlg.password())
-            self.log(f"Master-Passwort gemerkt ({remember.method()}).")
+            self.log(tr("Master-Passwort gemerkt ({0}).", remember.method()))
         except remember.RememberError as exc:
-            QMessageBox.warning(parent, "Tresor", f"Konnte das Master-Passwort nicht merken: {exc}")
+            QMessageBox.warning(parent, tr("Tresor"), tr("Konnte das Master-Passwort nicht merken: {0}", exc))
 
     def stored_secret(self, field: str, profile: str | None = None, parent=None) -> str:
         profile = profile or self.current_profile_name()
@@ -367,7 +369,7 @@ class MainWindow(QMainWindow):
             value = self.stored_secret(field, profile, parent)
             if value:
                 return value
-        res = PasswordDialog.ask(parent or self, FIELD_LABELS.get(field, "Passwort"), prompt, offer_store)
+        res = PasswordDialog.ask(parent or self, FIELD_LABELS.get(field, tr("Passwort")), prompt, offer_store)
         if res is None:
             return None
         value, store = res
@@ -399,7 +401,7 @@ class MainWindow(QMainWindow):
                 if confirm_host_key(parent or self, exc):
                     self.run_ssh(prof, {**creds, "accept_fp": exc.fingerprint}, work, on_ok, on_fail, parent)
                 else:
-                    on_fail(SshError("Abgebrochen – der Server-Schlüssel wurde nicht bestätigt."))
+                    on_fail(SshError(tr("Abgebrochen – der Server-Schlüssel wurde nicht bestätigt.")))
                 return
             on_fail(exc)
 
@@ -411,21 +413,21 @@ class MainWindow(QMainWindow):
             return
         name, prof = self.current_profile_name(), dict(self.current_profile())
         if not prof or not prof.get("host") or not prof.get("ssh_user"):
-            QMessageBox.information(self, "Profil unvollständig", "Bitte im Profil Host und SSH-Benutzer eintragen.")
+            QMessageBox.information(self, tr("Profil unvollständig"), tr("Bitte im Profil Host und SSH-Benutzer eintragen."))
             self.open_settings()
             return
         self.disconnect_node(quiet=True)
         creds: dict = {}
         target = f"{prof['ssh_user']}@{prof['host']}"
         if prof["auth"] == "password":
-            pw = self.secret("ssh_password", f"SSH-Passwort für {target}:", name)
+            pw = self.secret("ssh_password", tr("SSH-Passwort für {0}:", target), name)
             if pw is None:
                 return
             creds["password"] = pw
         # Bei Schlüsseln wird zuerst der SSH-Agent versucht (Windows-Dienst „OpenSSH Authentication Agent“,
         # Pageant, macOS/Linux ssh-agent). Nur wenn das nicht reicht, kommt die Passphrase aus dem Tresor.
         self._connecting = True
-        self._status(f"🟡 Verbinde mit {target} …", YELLOW)
+        self._status(tr("🟡 Verbinde mit {0} …", target), YELLOW)
         self._connect_try(name, prof, creds)
 
     def _connect_try(self, name: str, prof: dict, creds: dict):
@@ -437,7 +439,7 @@ class MainWindow(QMainWindow):
         target = f"{prof['ssh_user']}@{prof['host']}"
         if isinstance(exc, AuthNeeded):
             if exc.kind == "key_passphrase":
-                kp = self.secret("key_passphrase", f"{exc}\nPassphrase eingeben:", name,
+                kp = self.secret("key_passphrase", tr("{0}\nPassphrase eingeben:", exc), name,
                                  fresh="key_passphrase" in creds)
                 if kp:
                     return self._connect_try(name, prof, {**creds, "key_passphrase": kp})
@@ -445,10 +447,10 @@ class MainWindow(QMainWindow):
                 go = True
                 if prof["auth"] == "key":
                     go = QMessageBox.question(
-                        self, "Anmeldung", f"{exc}\n\nEinmalig mit Passwort anmelden? Danach kann der Schlüssel "
-                        "automatisch hinterlegt werden.") == QMessageBox.StandardButton.Yes
+                        self, tr("Anmeldung"), tr("{0}\n\nEinmalig mit Passwort anmelden? Danach kann der Schlüssel "
+                        "automatisch hinterlegt werden.", exc)) == QMessageBox.StandardButton.Yes
                 if go:
-                    pw = self.secret("ssh_password", f"SSH-Passwort für {target}:", name,
+                    pw = self.secret("ssh_password", tr("SSH-Passwort für {0}:", target), name,
                                      fresh=bool(creds.get("password")), offer_store=prof["auth"] == "password")
                     if pw:
                         return self._connect_try(name, prof, {**creds, "password": pw,
@@ -459,11 +461,11 @@ class MainWindow(QMainWindow):
             v = self.vault
             if v.is_unlocked and v.get(name, "ssh_password") == creds["password"]:
                 v.set(name, "ssh_password", "")
-                self.log(f"Gespeichertes SSH-Passwort für {target} wurde abgelehnt und aus dem Tresor entfernt.")
-            pw = self.secret("ssh_password", f"Der Server hat die Anmeldung als {target} abgelehnt.\n\n"
-                             f"Stimmt der SSH-Benutzer „{prof['ssh_user']}“? Bei NAS-Geräten ist das oft nicht der "
+                self.log(tr("Gespeichertes SSH-Passwort für {0} wurde abgelehnt und aus dem Tresor entfernt.", target))
+            pw = self.secret("ssh_password", tr("Der Server hat die Anmeldung als {0} abgelehnt.\n\n"
+                             "Stimmt der SSH-Benutzer „{1}“? Bei NAS-Geräten ist das oft nicht der "
                              "eigene Name\n(WD My Cloud: immer „sshd“) – ändern unter Einstellungen → Profil.\n\n"
-                             "Sonst das SSH-Passwort erneut eingeben:", name, fresh=True,
+                             "Sonst das SSH-Passwort erneut eingeben:", target, prof['ssh_user']), name, fresh=True,
                              offer_store=prof["auth"] == "password")
             if pw:
                 return self._connect_try(name, prof, {**creds, "password": pw})
@@ -471,10 +473,10 @@ class MainWindow(QMainWindow):
             self.forget_secret("ssh_password", name)
         self._connecting = False
         msg = error_text(exc)
-        self._status("🔴 Nicht verbunden", RED)
-        self.log(f"Verbindung zu {target} fehlgeschlagen: {msg}", error=True)
+        self._status(tr("🔴 Nicht verbunden"), RED)
+        self.log(tr("Verbindung zu {0} fehlgeschlagen: {1}", target, msg), error=True)
         if not isinstance(exc, AuthNeeded):
-            QMessageBox.warning(self, "Verbindung fehlgeschlagen", msg)
+            QMessageBox.warning(self, tr("Verbindung fehlgeschlagen"), msg)
 
     def _ssh_ready(self, name: str, prof: dict, conn: SshConnection, creds: dict):
         if name != self.current_profile_name():
@@ -482,11 +484,11 @@ class MainWindow(QMainWindow):
             self._connecting = False
             return
         self.conn = conn
-        self.log(f"SSH verbunden: {prof['ssh_user']}@{prof['host']} (Home {conn.home})")
+        self.log(tr("SSH verbunden: {0}@{1} (Home {2})", prof['ssh_user'], prof['host'], conn.home))
         if prof.get("daemon_mode") == "auto":
             self._deploy(name, prof, self._session_secrets.get((name, "sudo_password"), ""))
         else:
-            self._set_backend(SshBackend(conn, "Daemon im Profil ausgeschaltet"))
+            self._set_backend(SshBackend(conn, tr("Daemon im Profil ausgeschaltet")))
         if creds.get("force_password"):
             QTimer.singleShot(800, lambda: self._offer_key_install(name))
 
@@ -494,7 +496,7 @@ class MainWindow(QMainWindow):
         conn = self.conn
         if conn is None:
             return
-        self._status("🟡 Prüfe Daemon …", YELLOW)
+        self._status(tr("🟡 Prüfe Daemon …"), YELLOW)
 
         def job(task):
             return deploy.ensure_daemon(conn, prof, sudo_pw, log=lambda m: task.progress.emit(m), force=force)
@@ -510,25 +512,25 @@ class MainWindow(QMainWindow):
         if isinstance(exc, deploy.NeedSudo):
             if sudo_pw:
                 self.forget_secret("sudo_password", name)
-            pw = self.secret("sudo_password", f"{exc}\nsudo-Passwort für {target}, um den Daemon-Container "
-                                              "zu starten:", name, fresh=bool(sudo_pw))
+            pw = self.secret("sudo_password", tr("{0}\nsudo-Passwort für {1}, um den Daemon-Container "
+                                                 "zu starten:", exc, target), name, fresh=bool(sudo_pw))
             if pw:
                 return self._deploy(name, prof, pw, force)
-            reason = "Docker braucht sudo – kein Passwort angegeben"
+            reason = tr("Docker braucht sudo – kein Passwort angegeben")
         elif isinstance(exc, deploy.DockerUnavailable):
             reason = str(exc)
-            self.log(f"{exc} → weiter im Nur-SSH-Modus (Befehle als {prof['ssh_user']}, root per sudo).")
+            self.log(tr("{0} → weiter im Nur-SSH-Modus (Befehle als {1}, root per sudo).", exc, prof['ssh_user']))
         else:
-            reason = f"Daemon-Start fehlgeschlagen: {error_text(exc)}"
+            reason = tr("Daemon-Start fehlgeschlagen: {0}", error_text(exc))
             self.log(reason, error=True)
-            QMessageBox.warning(self, "Daemon", f"{reason}\n\nDer Commander arbeitet jetzt im Nur-SSH-Modus.")
+            QMessageBox.warning(self, "Daemon", tr("{0}\n\nDer Commander arbeitet jetzt im Nur-SSH-Modus.", reason))
         self._set_backend(SshBackend(conn, reason))
 
     def _set_backend(self, backend):
         self.backend = backend
         self._connecting = False
         prof = self.current_profile()
-        self._status(f"🟢 Verbunden ({prof.get('ssh_user')}@{prof.get('host')})", GREEN)
+        self._status(tr("🟢 Verbunden ({0}@{1})", prof.get('ssh_user'), prof.get('host')), GREEN)
         self.masker.set_terms(self.privacy_terms())
         if backend.kind == "daemon":
             self._mode(f"🛡️ {backend.label}", GREEN)
@@ -559,9 +561,9 @@ class MainWindow(QMainWindow):
         if conn is not None:
             conn.close()
             if not quiet:
-                self.log("Verbindung getrennt.")
+                self.log(tr("Verbindung getrennt."))
         self._connecting = False
-        self._status("⚪ Getrennt", GREY)
+        self._status(tr("⚪ Getrennt"), GREY)
         self._mode("")
         self.files.on_disconnected()
         self.docker.on_disconnected()
@@ -595,7 +597,7 @@ class MainWindow(QMainWindow):
         def span(text: str, pct: float) -> str:
             return f"<span style='color:{colors[serverinfo.level(pct)]};'>{text}</span>"
 
-        gb = lambda kb: f"{kb / 1024 / 1024:.1f}".replace(".", ",")  # noqa: E731
+        gb = lambda kb: decimal(f"{kb / 1024 / 1024:.1f}")  # noqa: E731
         if cpu is not None:
             parts.append(span(f"CPU {cpu:.0f} %", cpu))
         if "mem_total_kb" in info and "mem_avail_kb" in info:
@@ -604,26 +606,26 @@ class MainWindow(QMainWindow):
             parts.append(span(f"RAM {gb(used)}/{gb(info['mem_total_kb'])} GB", pct))
         if "disk_pct" in info:
             parts.append(span(f"/ {info['disk_pct']} %", info["disk_pct"]))
-            tip.append(f"Platte /: {gb(info['disk_used_kb'])} von {gb(info['disk_size_kb'])} GB belegt")
+            tip.append(tr("Platte /: {0} von {1} GB belegt", gb(info['disk_used_kb']), gb(info['disk_size_kb'])))
         if "load1" in info:
             ncpu = max(info.get("ncpu", 1), 1)
-            parts.append(span(f"Last {info['load1']:.2f}".replace(".", ","), 100 * info["load1"] / ncpu))
-            tip.append(f"Last (1 min) bei {ncpu} Kernen – ab {ncpu} ist der Server voll ausgelastet")
+            parts.append(span(decimal(tr("Last {0:.2f}", info['load1'])), 100 * info["load1"] / ncpu))
+            tip.append(tr("Last (1 min) bei {0} Kernen – ab {1} ist der Server voll ausgelastet", ncpu, ncpu))
         self.stat_lbl.setText("🖥️ " + f" <span style='color:{GREY};'>·</span> ".join(parts))
-        self.stat_lbl.setToolTip("\n".join(tip + ["Aktualisierung alle 5 s"]))
+        self.stat_lbl.setToolTip("\n".join(tip + [tr("Aktualisierung alle 5 s")]))
 
     def _check_alive(self):
         if getattr(self, "transfers_running", 0):
             return          # laufende Übertragungen verbinden selbst neu (transfer.py) – nicht dazwischenfunken
         if self.conn is not None and not self.conn.is_alive():
             self.disconnect_node(quiet=True)
-            self._status("🔴 Verbindung verloren", RED)
-            self.log("Die SSH-Verbindung ist abgebrochen.", error=True)
+            self._status(tr("🔴 Verbindung verloren"), RED)
+            self.log(tr("Die SSH-Verbindung ist abgebrochen."), error=True)
 
     def redeploy_daemon(self):
         if self.conn is None:
             return
-        if QMessageBox.question(self, "Daemon", "Daemon-Container neu hochladen und neu starten?") \
+        if QMessageBox.question(self, "Daemon", tr("Daemon-Container neu hochladen und neu starten?")) \
                 == QMessageBox.StandardButton.Yes:
             name = self.current_profile_name()
             self._deploy(name, dict(self.current_profile()), self._session_secrets.get((name, "sudo_password"), ""),
@@ -632,21 +634,21 @@ class MainWindow(QMainWindow):
     def remove_daemon(self):
         if self.conn is None:
             return
-        if QMessageBox.question(self, "Daemon entfernen", "Den Container vanguard-node stoppen und entfernen? "
-                                "(Die Dateien in ~/.vanguard bleiben.)") != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, tr("Daemon entfernen"), tr("Den Container vanguard-node stoppen und entfernen? "
+                                "(Die Dateien in ~/.vanguard bleiben.)")) != QMessageBox.StandardButton.Yes:
             return
         conn = self.conn
         sudo_pw = self._session_secrets.get((self.current_profile_name(), "sudo_password"), "")
         self.tasks.run(deploy.remove_daemon, conn, sudo_pw,
-                       on_ok=lambda msg: (self.log(msg), self._set_backend(SshBackend(conn, "Daemon entfernt"))),
+                       on_ok=lambda msg: (self.log(msg), self._set_backend(SshBackend(conn, tr("Daemon entfernt")))),
                        on_fail=lambda e: QMessageBox.warning(self, "Daemon", error_text(e)))
 
     # ================================================================== Schlüssel
     def _offer_key_install(self, name: str):
         if self.conn is None or name != self.current_profile_name():
             return
-        if QMessageBox.question(self, "SSH-Schlüssel", "Du bist mit Passwort angemeldet. Jetzt den SSH-Schlüssel "
-                                "auf dem Server hinterlegen, damit künftig kein Passwort mehr nötig ist?") \
+        if QMessageBox.question(self, tr("SSH-Schlüssel"), tr("Du bist mit Passwort angemeldet. Jetzt den SSH-Schlüssel "
+                                "auf dem Server hinterlegen, damit künftig kein Passwort mehr nötig ist?")) \
                 != QMessageBox.StandardButton.Yes:
             return
         prof = self.current_profile()
@@ -654,21 +656,21 @@ class MainWindow(QMainWindow):
         if pub is None:
             return
         self.tasks.run(keys.install_public_key, self.conn, pub,
-                       on_ok=lambda msg: QMessageBox.information(self, "SSH-Schlüssel", f"Schlüssel {msg}. "
-                                                                 "Ab der nächsten Verbindung ohne Passwort."),
-                       on_fail=lambda e: QMessageBox.warning(self, "SSH-Schlüssel", error_text(e)))
+                       on_ok=lambda msg: QMessageBox.information(self, tr("SSH-Schlüssel"), tr("Schlüssel {0}. "
+                                                                 "Ab der nächsten Verbindung ohne Passwort.", msg)),
+                       on_fail=lambda e: QMessageBox.warning(self, tr("SSH-Schlüssel"), error_text(e)))
 
     def _ensure_key(self, prof: dict, name: str, parent) -> str | None:
         key_path = effective_key_path(prof)
         if not key_path.exists():
-            if QMessageBox.question(parent, "Schlüssel erzeugen", f"Unter {key_path} liegt noch kein Schlüssel.\n\n"
-                                    "Neuen Ed25519-Schlüssel erzeugen?") != QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(parent, tr("Schlüssel erzeugen"), tr("Unter {0} liegt noch kein Schlüssel.\n\n"
+                                    "Neuen Ed25519-Schlüssel erzeugen?", key_path)) != QMessageBox.StandardButton.Yes:
                 return None
             try:
                 keys.generate_ed25519(key_path)
-                self.log(f"Neuer SSH-Schlüssel erzeugt: {key_path}")
+                self.log(tr("Neuer SSH-Schlüssel erzeugt: {0}", key_path))
             except Exception as exc:  # noqa: BLE001
-                QMessageBox.warning(parent, "Schlüssel", error_text(exc))
+                QMessageBox.warning(parent, tr("Schlüssel"), error_text(exc))
                 return None
         try:
             return keys.read_public_line(key_path)  # .pub-Datei reicht, keine Passphrase nötig
@@ -676,11 +678,11 @@ class MainWindow(QMainWindow):
             pass
         passphrase = ""
         if keys.key_needs_passphrase(key_path):
-            passphrase = self.secret("key_passphrase", f"Passphrase für {key_path.name}:", name, parent) or ""
+            passphrase = self.secret("key_passphrase", tr("Passphrase für {0}:", key_path.name), name, parent) or ""
         try:
             return keys.read_public_line(key_path, passphrase)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(parent, "Schlüssel", error_text(exc))
+            QMessageBox.warning(parent, tr("Schlüssel"), error_text(exc))
             return None
 
     def install_key(self, name: str, prof: dict, parent, on_done=None):
@@ -689,8 +691,8 @@ class MainWindow(QMainWindow):
         if pub is None:
             return
         target = f"{prof['ssh_user']}@{prof['host']}"
-        pw = self.secret("ssh_password", f"Einmalig das SSH-Passwort für {target}.\nDamit wird der Schlüssel "
-                         "eingetragen – danach ist kein Passwort mehr nötig.", name, parent, fresh=True,
+        pw = self.secret("ssh_password", tr("Einmalig das SSH-Passwort für {0}.\nDamit wird der Schlüssel "
+                         "eingetragen – danach ist kein Passwort mehr nötig.", target), name, parent, fresh=True,
                          offer_store=False)
         if pw is None:
             return
@@ -706,13 +708,13 @@ class MainWindow(QMainWindow):
             return msg
 
         def ok(msg):
-            QMessageBox.information(parent, "SSH-Schlüssel", f"Öffentlicher Schlüssel {msg}.\n"
-                                    "Test-Anmeldung mit Schlüssel erfolgreich – ab jetzt kein Passwort mehr nötig.")
+            QMessageBox.information(parent, tr("SSH-Schlüssel"), tr("Öffentlicher Schlüssel {0}.\n"
+                                    "Test-Anmeldung mit Schlüssel erfolgreich – ab jetzt kein Passwort mehr nötig.", msg))
             if on_done:
                 on_done(True)
 
         def fail(exc):
-            QMessageBox.warning(parent, "SSH-Schlüssel", f"Hat nicht geklappt:\n{error_text(exc)}")
+            QMessageBox.warning(parent, tr("SSH-Schlüssel"), tr("Hat nicht geklappt:\n{0}", error_text(exc)))
             if on_done:
                 on_done(False)
 
@@ -725,9 +727,9 @@ class MainWindow(QMainWindow):
         b = self.backend
         if b is None:
             if on_done:
-                on_done(None, "Nicht verbunden")
+                on_done(None, tr("Nicht verbunden"))
             elif show:
-                QMessageBox.information(self, "Nicht verbunden", "Bitte zuerst mit einem Server verbinden.")
+                QMessageBox.information(self, tr("Nicht verbunden"), tr("Bitte zuerst mit einem Server verbinden."))
             return
         pw = ""
         if as_root and not b.is_root:
@@ -735,10 +737,10 @@ class MainWindow(QMainWindow):
             pw = self._session_secrets.get((name, "sudo_password"), "")
             if not pw and ask_password:
                 prof = self.current_profile()
-                pw = self.secret("sudo_password", f"sudo-Passwort für {prof.get('ssh_user')}@{prof.get('host')}:") or ""
+                pw = self.secret("sudo_password", tr("sudo-Passwort für {0}@{1}:", prof.get('ssh_user'), prof.get('host'))) or ""
             if not pw:
                 if on_done:
-                    on_done(None, "sudo-Passwort fehlt")
+                    on_done(None, tr("sudo-Passwort fehlt"))
                 return
         if show:
             self.log_tab.command(title or cmd)
@@ -748,7 +750,7 @@ class MainWindow(QMainWindow):
         def ok(res):
             if show:
                 self.log_tab.result(res)
-            if as_root and not res.ok and "sudo-Passwort fehlt oder ist falsch" in res.err:
+            if as_root and not res.ok and tr("sudo-Passwort fehlt oder ist falsch") in res.err:
                 self.forget_secret("sudo_password")
             if on_done:
                 on_done(res, "")
@@ -768,12 +770,12 @@ class MainWindow(QMainWindow):
         from .livelog import LiveLogWindow
         b = self.backend
         if b is None:
-            QMessageBox.information(self, "Nicht verbunden", "Bitte zuerst mit einem Server verbinden.")
+            QMessageBox.information(self, tr("Nicht verbunden"), tr("Bitte zuerst mit einem Server verbinden."))
             return
         pw = ""
         if as_root and not b.is_root:
             prof = self.current_profile()
-            pw = self.secret("sudo_password", f"sudo-Passwort für {prof.get('ssh_user')}@{prof.get('host')}:") or ""
+            pw = self.secret("sudo_password", tr("sudo-Passwort für {0}@{1}:", prof.get('ssh_user'), prof.get('host'))) or ""
             if not pw:
                 return
         # as_user: ausdrücklich als SSH-Benutzer (der Daemon wäre root)
@@ -828,6 +830,9 @@ class MainWindow(QMainWindow):
                 self.check_updates()
             else:
                 self.update_btn.setVisible(False)
+            if dlg.restart:                         # neue Sprache: nach dem Beenden startet __main__ das Programm neu
+                self.restart_wanted = True
+                QTimer.singleShot(0, self.quit_app)
 
     # ================================================================== Meldungen, Hintergrund, Beenden
     def is_open(self) -> bool:
@@ -869,14 +874,14 @@ class MainWindow(QMainWindow):
             return "quit"                                    # nichts, was im Hintergrund zu tun wäre
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Fenster schließen")
-        box.setText("Soll der Commander im Hintergrund weiterlaufen, damit Sync und Sicherungen weitergehen?\n\n"
-                    "Er bleibt dann als Symbol neben der Uhr. Ändern kannst du das unter Einstellungen → Allgemein.")
-        stay = box.addButton("Im Hintergrund weiter", QMessageBox.ButtonRole.AcceptRole)
-        end = box.addButton("Beenden", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowTitle(tr("Fenster schließen"))
+        box.setText(tr("Soll der Commander im Hintergrund weiterlaufen, damit Sync und Sicherungen weitergehen?\n\n"
+                       "Er bleibt dann als Symbol neben der Uhr. Ändern kannst du das unter Einstellungen → Allgemein."))
+        stay = box.addButton(tr("Im Hintergrund weiter"), QMessageBox.ButtonRole.AcceptRole)
+        end = box.addButton(tr("Beenden"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("Abbrechen"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stay)
-        keep = QCheckBox("Merken und nicht mehr fragen")
+        keep = QCheckBox(tr("Merken und nicht mehr fragen"))
         box.setCheckBox(keep)
         box.exec()
         choice = "tray" if box.clickedButton() is stay else "quit" if box.clickedButton() is end else "cancel"
@@ -904,13 +909,13 @@ class MainWindow(QMainWindow):
             if manual and new:
                 self._show_update(parent)
             elif manual:
-                QMessageBox.information(parent, "Neue Version", f"Du hast die neueste Version ({VERSION} {RELEASE}).")
+                QMessageBox.information(parent, tr("Neue Version"), tr("Du hast die neueste Version ({0} {1}).", VERSION, RELEASE))
             elif show:
-                self.log(f"Neue Version auf GitHub: {new['tag']}")
+                self.log(tr("Neue Version auf GitHub: {0}", new['tag']))
 
         def fail(exc):
             if manual:
-                QMessageBox.warning(parent, "Neue Version", f"GitHub ließ sich nicht fragen: {error_text(exc)}")
+                QMessageBox.warning(parent, tr("Neue Version"), tr("GitHub ließ sich nicht fragen: {0}", error_text(exc)))
 
         self.tasks.run(updates.check, on_ok=ok, on_fail=fail)
 
@@ -920,12 +925,12 @@ class MainWindow(QMainWindow):
             return
         box = QMessageBox(parent or self)
         box.setIcon(QMessageBox.Icon.Information)
-        box.setWindowTitle("Neue Version")
+        box.setWindowTitle(tr("Neue Version"))
         box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(f"Auf GitHub gibt es {new['name']}.\nDu hast {VERSION} {RELEASE}.")
-        go = box.addButton("Seite öffnen", QMessageBox.ButtonRole.AcceptRole)
-        skip = box.addButton("Diese Version überspringen", QMessageBox.ButtonRole.ActionRole)
-        box.addButton("Später", QMessageBox.ButtonRole.RejectRole)
+        box.setText(tr("Auf GitHub gibt es {0}.\nDu hast {1} {2}.", new['name'], VERSION, RELEASE))
+        go = box.addButton(tr("Seite öffnen"), QMessageBox.ButtonRole.AcceptRole)
+        skip = box.addButton(tr("Diese Version überspringen"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr("Später"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is go:
             QDesktopServices.openUrl(QUrl(new["url"]))

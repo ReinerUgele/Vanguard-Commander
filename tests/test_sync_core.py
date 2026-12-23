@@ -22,6 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from vanguard_commander.sync import core, decide_py, excludes  # noqa: E402
 from vanguard_commander.sync.excludes import Rules, _Matcher, load_groups  # noqa: E402
 from vanguard_commander.sync.sides import LocalSide  # noqa: E402

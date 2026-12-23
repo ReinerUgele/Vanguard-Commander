@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("VANGUARD_LANG", "de")          # geprüft werden die deutschen Texte
+
 from test_sync import Task, trash, tree  # noqa: E402
 
 from vanguard_commander.config import KEEP_FOREVER, normalize_sync_pair, rename_profile_in_pairs, sync_overlap  # noqa: E402

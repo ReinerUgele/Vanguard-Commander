@@ -17,6 +17,7 @@ import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from ..i18n import tr
 from .. import deploy, paths, remember
 from ..backends import SshBackend
 from ..ssh import AuthNeeded, AuthRejected, HostKeyChanged, HostKeyUnknown, SshConnection
@@ -73,19 +74,19 @@ class Links(QObject):
     def status(self, name: str) -> tuple[str, str]:
         """Kurzer Hinweis für die Statusspalte, wenn (noch) keine Verbindung da ist."""
         if name not in self.main.config.profiles:
-            return f"Profil „{name}“ gibt es nicht mehr – bitte Paar bearbeiten", YELLOW
+            return tr("Profil „{0}“ gibt es nicht mehr – bitte Paar bearbeiten", name), YELLOW
         if self.backend(name) is not None:
-            return "bereit", BLUE
+            return tr("bereit"), BLUE
         if not self.main.config.data.get("sync_background", True):
-            return f"wartet auf Verbindung zu „{name}“", GREY
+            return tr("wartet auf Verbindung zu „{0}“", name), GREY
         ln = self._links.get(name)
         if ln is None or ln.state == "aus":
-            return f"wartet auf „{name}“", GREY
+            return tr("wartet auf „{0}“", name), GREY
         if ln.state == "verbindet":
-            return f"verbindet mit „{name}“ …", GREY
+            return tr("verbindet mit „{0}“ …", name), GREY
         if ln.state == "offline":
-            return f"„{name}“ ist nicht erreichbar – startet von selbst, sobald er an ist", GREY
-        return f"„{name}“: {ln.reason}", YELLOW
+            return tr("„{0}“ ist nicht erreichbar – startet von selbst, sobald er an ist", name), GREY
+        return tr("„{0}“: {1}", name, ln.reason), YELLOW
 
     # ------------------------------------------------------------------ Verbinden
     def want(self, name: str, now: bool = False) -> None:
@@ -123,7 +124,7 @@ class Links(QObject):
             except BaseException:
                 conn.close()
                 raise
-            return backend or SshBackend(conn, "Verbindung im Hintergrund")
+            return backend or SshBackend(conn, tr("Verbindung im Hintergrund"))
 
         m.tasks.run(job, on_ok=lambda b: self._ready(ln, conn, b), on_fail=lambda e: self._failed(ln, e))
 
@@ -134,7 +135,7 @@ class Links(QObject):
         if prof.get("auth") == "password":
             pw = self.quiet_secret(name, "ssh_password")
             if not pw:
-                raise _Waiting("Passwort nicht gespeichert – bitte einmal von Hand verbinden (und im Tresor ablegen)")
+                raise _Waiting(tr("Passwort nicht gespeichert – bitte einmal von Hand verbinden (und im Tresor ablegen)"))
             return {"password": pw}
         try:
             kp = self.quiet_secret(name, "key_passphrase")
@@ -153,10 +154,10 @@ class Links(QObject):
             stored = remember.load() if remember.available() else None
             try:
                 if not stored:
-                    raise VaultError("gesperrt")
+                    raise VaultError(tr("gesperrt"))
                 m.vault.unlock(stored)
             except VaultError:
-                raise _Waiting("Tresor ist gesperrt – bitte einmal entsperren (Einstellungen → Tresor)",
+                raise _Waiting(tr("Tresor ist gesperrt – bitte einmal entsperren (Einstellungen → Tresor)"),
                                "vault") from None
         value = m.vault.get(name, field) or ""
         if value:
@@ -168,24 +169,24 @@ class Links(QObject):
             conn.close()
             return
         ln.conn, ln.backend, ln.fails, ln.last_used = conn, backend, 0, time.time()
-        self.main.log(f"Im Hintergrund verbunden mit „{ln.name}“ ({backend.label})")
+        self.main.log(tr("Im Hintergrund verbunden mit „{0}“ ({1})", ln.name, backend.label))
         self._set(ln, "bereit")
 
     def _failed(self, ln: Link, exc) -> None:
         if self._links.get(ln.name) is not ln:
             return
         if isinstance(exc, HostKeyUnknown):
-            return self._set(ln, "wartet", "Server noch nicht bestätigt – bitte einmal von Hand verbinden", "user")
+            return self._set(ln, "wartet", tr("Server noch nicht bestätigt – bitte einmal von Hand verbinden"), "user")
         if isinstance(exc, (HostKeyChanged, AuthRejected, AuthNeeded, deploy.DaemonOutdated)):
-            text = {HostKeyChanged: "Der Server-Schlüssel hat sich geändert – bitte prüfen und von Hand verbinden",
-                    AuthRejected: "Anmeldung abgelehnt – bitte von Hand verbinden",
-                    AuthNeeded: "Anmeldung braucht eine Eingabe – bitte einmal von Hand verbinden"}.get(type(exc), str(exc))
-            self.main.log(f"Hintergrund-Verbindung zu „{ln.name}“: {exc}", error=True)
+            text = {HostKeyChanged: tr("Der Server-Schlüssel hat sich geändert – bitte prüfen und von Hand verbinden"),
+                    AuthRejected: tr("Anmeldung abgelehnt – bitte von Hand verbinden"),
+                    AuthNeeded: tr("Anmeldung braucht eine Eingabe – bitte einmal von Hand verbinden")}.get(type(exc), str(exc))
+            self.main.log(tr("Hintergrund-Verbindung zu „{0}“: {1}", ln.name, exc), error=True)
             return self._set(ln, "wartet", text, "user")
         ln.next_try = time.time() + RETRY_S[min(ln.fails, len(RETRY_S) - 1)]
         ln.fails += 1
         if ln.fails == 1:                                       # nur einmal erwähnen, nicht bei jedem Versuch
-            self.main.log(f"„{ln.name}“ ist gerade nicht erreichbar ({exc}) – wird im Hintergrund weiter versucht")
+            self.main.log(tr("„{0}“ ist gerade nicht erreichbar ({1}) – wird im Hintergrund weiter versucht", ln.name, exc))
         self._set(ln, "offline", str(exc))
 
     def _set(self, ln: Link, state: str, reason: str = "", kind: str = "") -> None:

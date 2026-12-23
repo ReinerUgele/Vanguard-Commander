@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from ..i18n import tr
 from . import core
 from .decide_py import ABSENT, CHANGED, CHECK, NEW, SAME  # noqa: F401 – Zustände (auch für Aufrufer)
 from .excludes import Rules, group, parse_gitignore
@@ -96,7 +97,7 @@ def conflict_name(rel: str, label: str, when: float | None = None) -> str:
     stamp = time.strftime("%Y-%m-%d %H-%M", time.localtime(when or time.time()))
     suffix = "".join(p.suffixes[-1:]) if p.suffix and len(p.suffix) <= 8 else ""
     stem = p.name[: len(p.name) - len(suffix)] if suffix else p.name
-    name = f"{stem} (Konflikt {label} {stamp}){suffix}"
+    name = f"{stem} ({tr('Konflikt')} {label} {stamp}){suffix}"
     return str(p.with_name(name)) if str(p.parent) != "." else name
 
 
@@ -178,7 +179,7 @@ class SyncEngine:
             try:
                 side.ensure_root(create=create and not B)
             except Exception as exc:
-                if B and (isinstance(exc, FileNotFoundError) or "Kein Ordner" in str(exc) or "No such file" in str(exc)):
+                if B and (isinstance(exc, FileNotFoundError) or "Kein Ordner" in str(exc) or "No such f" in str(exc)):
                     raise RuntimeError(f"Der Ordner {side.root} {where} ist nicht da – nichts geändert. Laufwerk nicht "
                                        "eingebunden oder Ordner umbenannt?") from exc
                 raise

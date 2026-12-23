@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +27,13 @@ def command() -> list[str]:
     if sys.platform.startswith("win") and exe.name.lower() == "python.exe" and exe.with_name("pythonw.exe").exists():
         exe = exe.with_name("pythonw.exe")                 # ohne schwarzes Fenster
     return [str(exe), str(Path(__file__).resolve().parent.parent / "run_commander.py"), FLAG]
+
+
+def start_again() -> None:
+    """Das Programm noch einmal starten (nach dem Beenden, z. B. für eine neue Sprache)."""
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")      # die neue exe entpackt sich selbst
+    subprocess.Popen([a for a in command() if a != FLAG], env=env, close_fds=True,  # noqa: S603
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _win_quote(args: list[str]) -> str:

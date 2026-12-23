@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..i18n import tr, tr_msg
 from .. import protocol
 from .. import search as fsearch
 from ..servercopy import PasteError, check_paste, paste_job
@@ -42,7 +43,7 @@ ROLE = Qt.ItemDataRole.UserRole
 MIME_REMOTE = "application/x-vanguard-remote"
 MIME_LOCAL = "application/x-vanguard-local"
 MID_W = 46  # schmaler Mittelstreifen mit den Pfeil-Knöpfen
-MOD = "Cmd" if sys.platform == "darwin" else "Strg"
+MOD = "Cmd" if sys.platform == "darwin" else tr("Strg")
 AUTO_REMOTE_MS = 5000      # so oft schaut die Server-Seite nach Änderungen (nur wenn sichtbar und frei)
 
 
@@ -78,7 +79,7 @@ class PlacesCombo(QComboBox):
         super().__init__()
         self.on_pick = on_pick
         self.setMinimumWidth(150)
-        self.setToolTip("Laufwerk oder Ort wählen (Alt+L)")
+        self.setToolTip(tr("Laufwerk oder Ort wählen (Alt+L)"))
         self.activated.connect(self._picked)
         self.refill()
 
@@ -89,11 +90,11 @@ class PlacesCombo(QComboBox):
     def refill(self):
         self.blockSignals(True)
         self.clear()
-        self.addItem("💽 Laufwerke / Orte", "")
-        places = [("🏠 Benutzerordner", str(Path.home()))]
+        self.addItem(tr("💽 Laufwerke / Orte"), "")
+        places = [(tr("🏠 Benutzerordner"), str(Path.home()))]
         for label, loc in (("🖥️ Desktop", QStandardPaths.StandardLocation.DesktopLocation),
                            ("📥 Downloads", QStandardPaths.StandardLocation.DownloadLocation),
-                           ("📄 Dokumente", QStandardPaths.StandardLocation.DocumentsLocation)):
+                           (tr("📄 Dokumente"), QStandardPaths.StandardLocation.DocumentsLocation)):
             p = QStandardPaths.writableLocation(loc)
             if p and Path(p).is_dir():
                 places.append((label, p))
@@ -110,7 +111,7 @@ class PlacesCombo(QComboBox):
             name = vol.displayName()
             label = root if name in ("", root) else f"{root}  {name}"
             free, total = vol.bytesAvailable(), vol.bytesTotal()
-            extra = f"  ({fmt_bytes(free)} frei von {fmt_bytes(total)})" if total > 0 else ""
+            extra = tr("  ({0} frei von {1})", fmt_bytes(free), fmt_bytes(total)) if total > 0 else ""
             self.addItem(f"💽 {label}{extra}", root)
         self.setCurrentIndex(0)
         self.blockSignals(False)
@@ -151,18 +152,18 @@ def local_search_job(root: str, query: str, task) -> dict:
 
 
 # Server ohne Docker (NAS, BusyBox): verständliche Meldung statt „docker: Kommando nicht gefunden“
-NO_DOCKER_GUARD = ("PATH=\"$PATH:/usr/local/bin:/snap/bin\"; command -v docker >/dev/null 2>&1 || { echo 'Docker ist auf diesem Server nicht installiert – "
-                   "es gibt hier keinen Daemon.'; echo 'Der Commander arbeitet im Nur-SSH-Modus: Dateien, Suche, Sync "
-                   "und Terminal funktionieren normal (typisch für NAS-Geräte).'; exit 0; }; ")
+NO_DOCKER_GUARD = (tr("PATH=\"$PATH:/usr/local/bin:/snap/bin\"; command -v docker >/dev/null 2>&1 || { echo 'Docker ist auf diesem Server nicht installiert – "
+                      "es gibt hier keinen Daemon.'; echo 'Der Commander arbeitet im Nur-SSH-Modus: Dateien, Suche, Sync "
+                      "und Terminal funktionieren normal (typisch für NAS-Geräte).'; exit 0; }; "))
 
 
-SEARCH_TIP = ("Tippen filtert die angezeigte Liste – der Ordner bleibt, wo er ist.\n"
-              "Enter oder „Suchen“ durchsucht alle Unterordner; die Treffer erscheinen in einem eigenen Fenster,\n"
-              "dort führt „Im Ordner anzeigen“ (Doppelklick) zur Datei.\n\n"
-              "• bild → alles, was „bild“ im Namen hat\n"
-              "• *.py → genau dieses Muster (* und ? sind Platzhalter)\n"
-              "• docs/*.md → Pfadteile ab dem Startordner\n\n"
-              "Groß-/Kleinschreibung egal. Esc leert das Feld.")
+SEARCH_TIP = (tr("Tippen filtert die angezeigte Liste – der Ordner bleibt, wo er ist.\n"
+                 "Enter oder „Suchen“ durchsucht alle Unterordner; die Treffer erscheinen in einem eigenen Fenster,\n"
+                 "dort führt „Im Ordner anzeigen“ (Doppelklick) zur Datei.\n\n"
+                 "• bild → alles, was „bild“ im Namen hat\n"
+                 "• *.py → genau dieses Muster (* und ? sind Platzhalter)\n"
+                 "• docs/*.md → Pfadteile ab dem Startordner\n\n"
+                 "Groß-/Kleinschreibung egal. Esc leert das Feld."))
 
 
 class SearchResultsDialog(QDialog):
@@ -173,7 +174,7 @@ class SearchResultsDialog(QDialog):
         super().__init__(tab)
         self.tab, self.remote = tab, remote
         self.task = None
-        self.setWindowTitle("🔎 Suchergebnisse – " + ("Server" if remote else "PC"))
+        self.setWindowTitle(tr("🔎 Suchergebnisse – ") + ("Server" if remote else "PC"))
         self.setModal(False)
         self.resize(860, 500)
         v = QVBoxLayout(self)
@@ -183,7 +184,7 @@ class SearchResultsDialog(QDialog):
         self.head.setStyleSheet("font-weight: 600;")
         v.addWidget(self.head)
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Name", "Ordner", "Größe", "Geändert"])
+        self.table.setHorizontalHeaderLabels(["Name", tr("Ordner"), tr("Größe"), tr("Geändert")])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -204,17 +205,17 @@ class SearchResultsDialog(QDialog):
         self.status.setWordWrap(True)
         v.addWidget(self.status)
         row = QHBoxLayout()
-        self.b_reveal = button("📂 Im Ordner anzeigen", self.reveal, bg=BLUE,
-                               tip="Zum Ordner der Datei wechseln und sie markieren (Doppelklick)")
-        self.b_open = button("📝 Öffnen", self.open_hit, bg="#2c313a", tip="Datei im Editor öffnen")
-        self.b_copy = button("📋 Pfad kopieren", self.copy_path, bg="#2c313a")
-        self.b_stop = button("⏹ Stopp", self.stop, bg=RED, tip="Suche abbrechen – bisherige Treffer bleiben")
+        self.b_reveal = button(tr("📂 Im Ordner anzeigen"), self.reveal, bg=BLUE,
+                               tip=tr("Zum Ordner der Datei wechseln und sie markieren (Doppelklick)"))
+        self.b_open = button(tr("📝 Öffnen"), self.open_hit, bg="#2c313a", tip=tr("Datei im Editor öffnen"))
+        self.b_copy = button(tr("📋 Pfad kopieren"), self.copy_path, bg="#2c313a")
+        self.b_stop = button(tr("⏹ Stopp"), self.stop, bg=RED, tip=tr("Suche abbrechen – bisherige Treffer bleiben"))
         row.addWidget(self.b_reveal)
         row.addWidget(self.b_open)
         row.addWidget(self.b_copy)
         row.addStretch()
         row.addWidget(self.b_stop)
-        row.addWidget(button("Schließen", self.close, bg="#2c313a"))
+        row.addWidget(button(tr("Schließen"), self.close, bg="#2c313a"))
         v.addLayout(row)
         self._sel_changed()
 
@@ -224,15 +225,15 @@ class SearchResultsDialog(QDialog):
         self.query, self.root = query, root
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
-        self.head.setText(f"„{query}“ in {self.tab.main.masker.text(root) if self.remote else root}")
+        self.head.setText(tr("„{0}“ in {1}", query, self.tab.main.masker.text(root) if self.remote else root))
         self.status.setStyleSheet("")
-        self.status.setText("🔎 Suche läuft …")
+        self.status.setText(tr("🔎 Suche läuft …"))
         self.b_stop.setEnabled(True)
         self._sel_changed()
 
     def progress(self, n: int, cur: str):
         where = f" · {self.tab.main.masker.text(cur) if self.remote else cur}" if cur else ""
-        self.status.setText(f"🔎 Suche läuft … {n} Treffer{where}")
+        self.status.setText(tr("🔎 Suche läuft … {0} Treffer{1}", n, where))
 
     def finish(self, res: dict):
         self.b_stop.setEnabled(False)
@@ -258,13 +259,13 @@ class SearchResultsDialog(QDialog):
         n = len(res["hits"])
         extra = ""
         if res.get("truncated"):
-            extra += f" · nur die ersten {fsearch.DEFAULT_LIMIT} – Begriff genauer fassen"
+            extra += tr(" · nur die ersten {0} – Begriff genauer fassen", fsearch.DEFAULT_LIMIT)
         if res.get("cancelled"):
-            extra += " · abgebrochen"
+            extra += tr(" · abgebrochen")
         if self.remote and getattr(self.tab.main.backend, "kind", "") == "ssh":
-            extra += " · ohne root: geschützte Ordner übersprungen"
+            extra += tr(" · ohne root: geschützte Ordner übersprungen")
         self.status.setStyleSheet(f"color: {GREEN if n else YELLOW};")
-        self.status.setText((f"✔ {n} Treffer" if n else "Nichts gefunden – die Dateiliste bleibt, wo sie war.") + extra)
+        self.status.setText((tr("✔ {0} Treffer", n) if n else tr("Nichts gefunden – die Dateiliste bleibt, wo sie war.")) + extra)
         if n:
             t.selectRow(0)
         self._sel_changed()
@@ -272,7 +273,7 @@ class SearchResultsDialog(QDialog):
     def failed(self, exc):
         self.b_stop.setEnabled(False)
         self.status.setStyleSheet(f"color: {RED};")
-        self.status.setText(self.tab.main.masker.text(f"⚠️ Suche fehlgeschlagen: {exc}"))
+        self.status.setText(self.tab.main.masker.text(tr("⚠️ Suche fehlgeschlagen: {0}", exc)))
 
     def running(self) -> bool:
         return self.task is not None and self.task.isRunning()
@@ -280,7 +281,7 @@ class SearchResultsDialog(QDialog):
     def stop(self):
         if self.running():
             self.task.cancel()
-            self.status.setText("Breche ab …")
+            self.status.setText(tr("Breche ab …"))
 
     def closeEvent(self, ev):
         self.stop()
@@ -320,10 +321,10 @@ class SearchResultsDialog(QDialog):
         if h is None:
             return
         m = QMenu(self)
-        m.addAction("📂 Im Ordner anzeigen", self.reveal)
+        m.addAction(tr("📂 Im Ordner anzeigen"), self.reveal)
         if not h["dir"]:
-            m.addAction("📝 Öffnen", self.open_hit)
-        m.addAction("📋 Pfad kopieren", self.copy_path)
+            m.addAction(tr("📝 Öffnen"), self.open_hit)
+        m.addAction(tr("📋 Pfad kopieren"), self.copy_path)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
 
@@ -367,27 +368,27 @@ class FileManagerTab(QWidget):
         vl = QVBoxLayout(wl)
         vl.setContentsMargins(0, 0, 0, 0)
         nav = QHBoxLayout()
-        nav.addWidget(QLabel(f"<b style='color:{BLUE};'>💻 Lokal:</b>"))
+        nav.addWidget(QLabel(tr("<b style='color:{0};'>💻 Lokal:</b>", BLUE)))
         self.l_places = PlacesCombo(self.goto_local)
         nav.addWidget(self.l_places)
         self.l_path = QLineEdit(str(self.local_path))
         self.l_path.returnPressed.connect(self.nav_local)
         nav.addWidget(self.l_path)
-        self.l_path.setToolTip(f"Pfad eingeben und Enter ({MOD}+L)")
-        nav.addWidget(icon_button("up", self.local_up, BLUE, "Eine Ebene höher (Rücktaste oder Alt+↑)"))
-        nav.addWidget(icon_button("refresh", self.refresh_local, GREEN, "Neu laden (F5)"))
+        self.l_path.setToolTip(tr("Pfad eingeben und Enter ({0}+L)", MOD))
+        nav.addWidget(icon_button("up", self.local_up, BLUE, tr("Eine Ebene höher (Rücktaste oder Alt+↑)")))
+        nav.addWidget(icon_button("refresh", self.refresh_local, GREEN, tr("Neu laden (F5)")))
         self.l_auto = self._auto_button()
         nav.addWidget(self.l_auto)
         vl.addLayout(nav)
         vl.addLayout(self._search_row(False))
-        self.l_table = self._table(["Name", "Größe", "Geändert"], remote=False)
+        self.l_table = self._table(["Name", tr("Größe"), tr("Geändert")], remote=False)
         vl.addWidget(self.l_table)
         bl = QHBoxLayout()
-        bl.addWidget(button("📄 Neue Datei", lambda: self.create_file(False), tip="Neue leere Datei anlegen und "
-                            "im Editor öffnen (Umschalt+F4)"))
-        bl.addWidget(button("📁 Neuer Ordner", lambda: self.make_dir(False), tip="Neuen Ordner anlegen (F7)"))
-        bl.addWidget(button("🗑️ Papierkorb", lambda: self.delete(False), tip="Auswahl in den Papierkorb "
-                            "verschieben (Entf oder F8)"))
+        bl.addWidget(button(tr("📄 Neue Datei"), lambda: self.create_file(False), tip=tr("Neue leere Datei anlegen und "
+                            "im Editor öffnen (Umschalt+F4)")))
+        bl.addWidget(button(tr("📁 Neuer Ordner"), lambda: self.make_dir(False), tip=tr("Neuen Ordner anlegen (F7)")))
+        bl.addWidget(button(tr("🗑️ Papierkorb"), lambda: self.delete(False), tip=tr("Auswahl in den Papierkorb "
+                            "verschieben (Entf oder F8)")))
         vl.addLayout(bl)
         self.l_status = QLabel("")
         self.l_status.setStyleSheet("color: #5c6370;")
@@ -400,8 +401,8 @@ class FileManagerTab(QWidget):
         vm = QVBoxLayout(wm)
         vm.addStretch()
         vm.setContentsMargins(0, 0, 0, 0)
-        up = button("➔", self.upload, fg=BLUE, tip=f"Auswahl links hochladen ({MOD}+→ oder F6)")
-        down = button("⬅", self.download, fg=BLUE, tip=f"Auswahl rechts herunterladen ({MOD}+← oder F6)")
+        up = button("➔", self.upload, fg=BLUE, tip=tr("Auswahl links hochladen ({0}+→ oder F6)", MOD))
+        down = button("⬅", self.download, fg=BLUE, tip=tr("Auswahl rechts herunterladen ({0}+← oder F6)", MOD))
         for b in (up, down):
             b.setFixedSize(MID_W - 8, 34)
         vm.addWidget(up, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -418,29 +419,29 @@ class FileManagerTab(QWidget):
         self.r_path = QLineEdit(self.remote_path)
         self.r_path.returnPressed.connect(lambda: self.jump_remote(self.r_path.text().strip()))
         nav.addWidget(self.r_path)
-        self.r_path.setToolTip(f"Pfad auf dem Server eingeben und Enter ({MOD}+L)")
-        nav.addWidget(icon_button("up", self.remote_up, BLUE, "Eine Ebene höher (Rücktaste oder Alt+↑)"))
-        nav.addWidget(icon_button("refresh", self.refresh_remote, GREEN, "Neu laden (F5)"))
+        self.r_path.setToolTip(tr("Pfad auf dem Server eingeben und Enter ({0}+L)", MOD))
+        nav.addWidget(icon_button("up", self.remote_up, BLUE, tr("Eine Ebene höher (Rücktaste oder Alt+↑)")))
+        nav.addWidget(icon_button("refresh", self.refresh_remote, GREEN, tr("Neu laden (F5)")))
         self.r_auto = self._auto_button()
         nav.addWidget(self.r_auto)
         vr.addLayout(nav)
         vr.addLayout(self._search_row(True))
-        self.r_table = self._table(["Name", "Größe", "Geändert", "Rechte", "Besitzer"], remote=True)
+        self.r_table = self._table(["Name", tr("Größe"), tr("Geändert"), tr("Rechte"), tr("Besitzer")], remote=True)
         vr.addWidget(self.r_table)
         self.r_clip = QLabel("")
         self.r_clip.setVisible(False)
         self.r_clip.setStyleSheet(f"color: {YELLOW}; padding: 2px 4px;")
-        self.r_clip.setToolTip("Server-Zwischenablage: im Zielordner Strg+V (oder Rechtsklick → Einfügen).\n"
-                               "Die Daten bleiben dabei auf dem Server – nichts läuft durchs Netz.")
+        self.r_clip.setToolTip(tr("Server-Zwischenablage: im Zielordner Strg+V (oder Rechtsklick → Einfügen).\n"
+                                  "Die Daten bleiben dabei auf dem Server – nichts läuft durchs Netz."))
         self.r_clip.linkActivated.connect(lambda _l: self.clear_clip())
         vr.addWidget(self.r_clip)
         br = QHBoxLayout()
-        br.addWidget(button("📄 Neue Datei", lambda: self.create_file(True), tip="Neue leere Datei auf dem Server "
-                            "anlegen und im Editor öffnen (Umschalt+F4)"))
-        br.addWidget(button("📁 Neuer Ordner", lambda: self.make_dir(True), tip="Neuen Ordner auf dem Server "
-                            "anlegen (F7)"))
-        br.addWidget(button("🗑️ Löschen", lambda: self.delete(True), tip="Auswahl endgültig löschen – auf dem "
-                            "Server gibt es keinen Papierkorb (Entf oder F8)"))
+        br.addWidget(button(tr("📄 Neue Datei"), lambda: self.create_file(True), tip=tr("Neue leere Datei auf dem Server "
+                            "anlegen und im Editor öffnen (Umschalt+F4)")))
+        br.addWidget(button(tr("📁 Neuer Ordner"), lambda: self.make_dir(True), tip=tr("Neuen Ordner auf dem Server "
+                            "anlegen (F7)")))
+        br.addWidget(button(tr("🗑️ Löschen"), lambda: self.delete(True), tip=tr("Auswahl endgültig löschen – auf dem "
+                            "Server gibt es keinen Papierkorb (Entf oder F8)")))
         vr.addLayout(br)
         self.r_status = QLabel("")
         self.r_status.setStyleSheet("color: #5c6370;")
@@ -454,7 +455,7 @@ class FileManagerTab(QWidget):
         self._handles = [self.splitter.handle(i) for i in (1, 2)]
         for h in self._handles:
             h.installEventFilter(self)
-            h.setToolTip("Doppelklick: beide Seiten gleich breit")
+            h.setToolTip(tr("Doppelklick: beide Seiten gleich breit"))
         layout.addWidget(self.splitter, stretch=5)
 
         # Seitenleiste
@@ -476,9 +477,9 @@ class FileManagerTab(QWidget):
         b = QPushButton("Auto")
         b.setCheckable(True)
         b.setChecked(self.auto_refresh_enabled())
-        b.setToolTip("Automatisch aktualisieren: neue, geänderte und gelöschte Dateien erscheinen von selbst.\n"
-                     f"Lokal sofort, auf dem Server spätestens nach {AUTO_REMOTE_MS // 1000} s. "
-                     "Markierung und Position in der Liste bleiben erhalten.\nGilt für beide Seiten.")
+        b.setToolTip(tr("Automatisch aktualisieren: neue, geänderte und gelöschte Dateien erscheinen von selbst.\n"
+                        "Lokal sofort, auf dem Server spätestens nach {0} s. "
+                        "Markierung und Position in der Liste bleiben erhalten.\nGilt für beide Seiten.", AUTO_REMOTE_MS // 1000))
         b.setStyleSheet("QPushButton { background-color: #242830; color: #7f848e; border: 1px solid #3a414c; "
                         "border-radius: 4px; padding: 3px 7px; font-weight: 600; }"
                         f"QPushButton:checked {{ background-color: #1d2a22; color: {GREEN}; border-color: #335f3b; }}")
@@ -601,19 +602,19 @@ class FileManagerTab(QWidget):
     def _search_row(self, remote: bool) -> QHBoxLayout:
         row = QHBoxLayout()
         f = QLineEdit()
-        f.setPlaceholderText("🔍 Filtern …   Enter: in allen Unterordnern suchen (eigenes Fenster)")
+        f.setPlaceholderText(tr("🔍 Filtern …   Enter: in allen Unterordnern suchen (eigenes Fenster)"))
         f.setClearButtonEnabled(True)
         f.setToolTip(SEARCH_TIP)
         f.textChanged.connect(lambda q, r=remote: self._filter_changed(r, q))
         f.returnPressed.connect(lambda r=remote: self.start_search(r))
         scope = QComboBox()
-        scope.addItem("📂 Ab hier", "here")
-        scope.addItem("🌍 Ganzer Server" if remote else "💽 Ganzes Laufwerk", "all")
-        scope.setToolTip("Wo gesucht wird:\n• Ab hier: aktueller Ordner mit allen Unterordnern\n• " +
-                         ("Ganzer Server: ab / (ohne /proc, /sys, /dev, /run)" if remote else
-                          "Ganzes Laufwerk: das ganze Laufwerk des aktuellen Ordners (kann dauern)"))
+        scope.addItem(tr("📂 Ab hier"), "here")
+        scope.addItem(tr("🌍 Ganzer Server") if remote else tr("💽 Ganzes Laufwerk"), "all")
+        scope.setToolTip(tr("Wo gesucht wird:\n• Ab hier: aktueller Ordner mit allen Unterordnern\n• ") +
+                         (tr("Ganzer Server: ab / (ohne /proc, /sys, /dev, /run)") if remote else
+                          tr("Ganzes Laufwerk: das ganze Laufwerk des aktuellen Ordners (kann dauern)")))
         btn = icon_button("search", lambda r=remote: self._search_clicked(r), YELLOW,
-                          "In allen Unterordnern suchen (Enter im Filterfeld)", text="Suchen")
+                          tr("In allen Unterordnern suchen (Enter im Filterfeld)"), text=tr("Suchen"))
         row.addWidget(f, 1)
         row.addWidget(scope)
         row.addWidget(btn)
@@ -766,6 +767,7 @@ class FileManagerTab(QWidget):
         while lay.count():
             item = lay.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
 
         def head(text):
@@ -774,55 +776,55 @@ class FileManagerTab(QWidget):
             lay.addWidget(lbl)
 
         prof = self.main.current_profile()
-        head("📌 Lesezeichen")
+        head(tr("📌 Lesezeichen"))
         home = self.main.conn.home if self.main.conn else ""
         if home:
-            lay.addWidget(button("🏠 Home", lambda: self.jump_remote(home), tip=f"Zum Home-Ordner: {home}"))
-        lay.addWidget(button("📁 /", lambda: self.jump_remote("/"), tip="Zum obersten Ordner des Servers"))
+            lay.addWidget(button("🏠 Home", lambda: self.jump_remote(home), tip=tr("Zum Home-Ordner: {0}", home)))
+        lay.addWidget(button("📁 /", lambda: self.jump_remote("/"), tip=tr("Zum obersten Ordner des Servers")))
         for bm in prof.get("bookmarks", []):
             b = button(f"📁 {bm['name']}", lambda p=bm["path"]: self.jump_remote(p),
-                       tip=f"{bm['path']}\n(Rechtsklick: Lesezeichen entfernen)")
+                       tip=tr("{0}\n(Rechtsklick: Lesezeichen entfernen)", bm['path']))
             b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda _pos, p=bm["path"]: self._remove_bookmark(p))
             lay.addWidget(b)
-        lay.addWidget(button("➕ Aktuellen Ordner merken", self._add_bookmark, bg="#2c313a",
-                             tip="Den rechts angezeigten Server-Ordner als Lesezeichen speichern"))
+        lay.addWidget(button(tr("➕ Aktuellen Ordner merken"), self._add_bookmark, bg="#2c313a",
+                             tip=tr("Den rechts angezeigten Server-Ordner als Lesezeichen speichern")))
 
-        head("🛠️ Wartung (root)")
+        head(tr("🛠️ Wartung (root)"))
         lay.addWidget(button("📦 apt update", lambda: self.main.run_cmd(
             "apt-get update", as_root=True, timeout=1800, title="apt update"), bg="#223344", fg=BLUE,
-            tip="Paketlisten neu laden (apt-get update, als root)"))
+            tip=tr("Paketlisten neu laden (apt-get update, als root)")))
         lay.addWidget(button("⬆️ apt upgrade", self._apt_upgrade, bg="#223344", fg=BLUE,
-                             tip="Alle Pakete aktualisieren (apt-get upgrade -y, als root, mit Rückfrage)"))
-        lay.addWidget(button("📡 Systemlog live", lambda: self.main.open_live(
-            "Systemlog", "journalctl -f -n 100 --no-pager", as_root=True), bg="#223344", fg=YELLOW,
-            tip="Systemprotokoll live mitlesen (journalctl -f)"))
+                             tip=tr("Alle Pakete aktualisieren (apt-get upgrade -y, als root, mit Rückfrage)")))
+        lay.addWidget(button(tr("📡 Systemlog live"), lambda: self.main.open_live(
+            tr("Systemlog"), "journalctl -f -n 100 --no-pager", as_root=True), bg="#223344", fg=YELLOW,
+            tip=tr("Systemprotokoll live mitlesen (journalctl -f)")))
 
-        head("👤 Rechte (Auswahl)")
-        lay.addWidget(button("🌐 Für alle lesbar (a+rX)", lambda: self._perm("chmod -R a+rX {t}"),
-                             tip="Markierten Server-Eintrag samt Inhalt für alle lesbar machen (chmod -R a+rX)"))
-        lay.addWidget(button("👤 Besitzer: SSH-Benutzer", lambda: self._perm("chown -R {u}:{u} {t}"),
-                             tip="Markierten Server-Eintrag samt Inhalt dem SSH-Benutzer übergeben (chown -R)"))
-        lay.addWidget(button("👑 Besitzer: root", lambda: self._perm("chown -R root:root {t}"),
-                             tip="Markierten Server-Eintrag samt Inhalt root übergeben (chown -R root:root)"))
+        head(tr("👤 Rechte (Auswahl)"))
+        lay.addWidget(button(tr("🌐 Für alle lesbar (a+rX)"), lambda: self._perm("chmod -R a+rX {t}"),
+                             tip=tr("Markierten Server-Eintrag samt Inhalt für alle lesbar machen (chmod -R a+rX)")))
+        lay.addWidget(button(tr("👤 Besitzer: SSH-Benutzer"), lambda: self._perm("chown -R {u}:{u} {t}"),
+                             tip=tr("Markierten Server-Eintrag samt Inhalt dem SSH-Benutzer übergeben (chown -R)")))
+        lay.addWidget(button(tr("👑 Besitzer: root"), lambda: self._perm("chown -R root:root {t}"),
+                             tip=tr("Markierten Server-Eintrag samt Inhalt root übergeben (chown -R root:root)")))
 
         for group, cmds in groups_in_order(self.main.config.custom_commands, self.main.current_profile_name()):
-            head(f"⚡ {group}")
+            head(f"⚡ {tr_msg(group)}")
             for c in cmds:
-                tip = c["cmd"] + ("\n(als root)" if c.get("root") else "") + ("\n(mit Rückfrage)" if c.get("confirm") else "")
-                lay.addWidget(button(f"{'⚠️' if c.get('confirm') else '⚡'} {c['name']}",
+                tip = c["cmd"] + (tr("\n(als root)") if c.get("root") else "") + (tr("\n(mit Rückfrage)") if c.get("confirm") else "")
+                lay.addWidget(button(f"{'⚠️' if c.get('confirm') else '⚡'} {tr_msg(c['name'])}",
                                      lambda c=c: self.run_custom(c), bg="#2b2d42", fg=YELLOW, tip=tip))
 
-        head("🛡️ Vanguard-Daemon")
-        lay.addWidget(button("🔍 Status", self.daemon_status, tip="Zeigt, ob der Daemon-Container läuft – und in "
-                             "welchem Modus der Commander gerade arbeitet"))
-        lay.addWidget(button("📡 Protokoll live", lambda: self.main.open_live(
-            "Vanguard-Daemon", NO_DOCKER_GUARD + "docker logs -f --tail 100 vanguard-node", as_root=True), fg=YELLOW,
-            tip="Protokoll des Daemons live mitlesen"))
-        lay.addWidget(button("🔄 Neu bereitstellen", self.main.redeploy_daemon, bg="#2e7d32", fg="#ffffff",
-                             tip="Daemon-Container neu starten bzw. aktualisieren"))
-        lay.addWidget(button("⏏️ Daemon entfernen", self.main.remove_daemon, bg="#5a1e1e",
-                             tip="Daemon-Container vom Server entfernen – danach läuft alles nur über SSH"))
+        head(tr("🛡️ Vanguard-Daemon"))
+        lay.addWidget(button("🔍 Status", self.daemon_status, tip=tr("Zeigt, ob der Daemon-Container läuft – und in "
+                             "welchem Modus der Commander gerade arbeitet")))
+        lay.addWidget(button(tr("📡 Protokoll live"), lambda: self.main.open_live(
+            tr("Vanguard-Daemon"), NO_DOCKER_GUARD + "docker logs -f --tail 100 vanguard-node", as_root=True), fg=YELLOW,
+            tip=tr("Protokoll des Daemons live mitlesen")))
+        lay.addWidget(button(tr("🔄 Neu bereitstellen"), self.main.redeploy_daemon, bg="#2e7d32", fg="#ffffff",
+                             tip=tr("Daemon-Container neu starten bzw. aktualisieren")))
+        lay.addWidget(button(tr("⏏️ Daemon entfernen"), self.main.remove_daemon, bg="#5a1e1e",
+                             tip=tr("Daemon-Container vom Server entfernen – danach läuft alles nur über SSH")))
         lay.addStretch()
 
     def daemon_status(self):
@@ -830,16 +832,16 @@ class FileManagerTab(QWidget):
         import shlex
         b = self.main.backend
         if b is None:
-            QMessageBox.information(self, "Nicht verbunden", "Bitte zuerst mit einem Server verbinden.")
+            QMessageBox.information(self, tr("Nicht verbunden"), tr("Bitte zuerst mit einem Server verbinden."))
             return
-        mode = ("Verbunden über den Daemon (root, ohne sudo-Abfragen)" if b.kind == "daemon" else
-                f"Verbunden im Nur-SSH-Modus ({getattr(b, 'reason', '') or 'ohne Daemon'})")
+        mode = (tr("Verbunden über den Daemon (root, ohne sudo-Abfragen)") if b.kind == "daemon" else
+                tr("Verbunden im Nur-SSH-Modus ({0})", getattr(b, 'reason', '') or tr('ohne Daemon')))
         cmd = (f"echo {shlex.quote(mode)}; echo; " + NO_DOCKER_GUARD +
-               "if [ -z \"$(docker ps -aq --filter name=vanguard-node)\" ]; then "
-               "echo 'Kein Daemon-Container vorhanden – der Commander arbeitet hier über SSH.'; exit 0; fi; "
-               "docker ps -a --filter name=vanguard-node "
-               "--format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Labels}}'")
-        self.main.run_cmd(cmd, as_root=b.kind != "daemon" and self._has_daemon_setting(), title="Daemon-Status")
+               tr("if [ -z \"$(docker ps -aq --filter name=vanguard-node)\" ]; then "
+                  "echo 'Kein Daemon-Container vorhanden – der Commander arbeitet hier über SSH.'; exit 0; fi; "
+                  "docker ps -a --filter name=vanguard-node "
+                  "--format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}\\t{{.Labels}}'"))
+        self.main.run_cmd(cmd, as_root=b.kind != "daemon" and self._has_daemon_setting(), title=tr("Daemon-Status"))
 
     def _has_daemon_setting(self) -> bool:
         """Ohne Daemon im Profil (z. B. NAS-Vorlage) braucht der Status kein sudo – Docker gibt es dort meist nicht."""
@@ -884,7 +886,7 @@ class FileManagerTab(QWidget):
 
     def run_custom(self, c: dict):
         if c.get("confirm") and QMessageBox.question(
-                self, c["name"], f"Diesen Befehl{' als root' if c.get('root') else ''} ausführen?\n\n{c['cmd']}") \
+                self, c["name"], tr("Diesen Befehl{0} ausführen?\n\n{1}", tr(' als root') if c.get('root') else '', c['cmd'])) \
                 != QMessageBox.StandardButton.Yes:
             return
         self.main.run_cmd(c["cmd"], as_root=c.get("root", False), title=c["name"], timeout=1800, focus_log=True)
@@ -894,7 +896,7 @@ class FileManagerTab(QWidget):
         name = self.main.current_profile_name()
         if not name or not self.main.conn:
             return
-        label, ok = QInputDialog.getText(self, "Lesezeichen", f"Name für {self.remote_path}:",
+        label, ok = QInputDialog.getText(self, tr("Lesezeichen"), tr("Name für {0}:", self.remote_path),
                                          text=posixpath.basename(self.remote_path) or "/")
         if ok and label.strip():
             self.main.config.profiles[name]["bookmarks"].append({"name": label.strip(), "path": self.remote_path})
@@ -903,7 +905,7 @@ class FileManagerTab(QWidget):
 
     def _remove_bookmark(self, path: str):
         name = self.main.current_profile_name()
-        if QMessageBox.question(self, "Lesezeichen", f"Lesezeichen {path} entfernen?") == QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, tr("Lesezeichen"), tr("Lesezeichen {0} entfernen?", path)) == QMessageBox.StandardButton.Yes:
             bms = self.main.config.profiles[name]["bookmarks"]
             self.main.config.profiles[name]["bookmarks"] = [b for b in bms if b["path"] != path]
             self.main.config.save()
@@ -921,7 +923,7 @@ class FileManagerTab(QWidget):
             self._cd_local(p)
             self.focus_table(False)
         else:
-            QMessageBox.information(self, "Lokal", f"{path} ist nicht erreichbar (Laufwerk leer?).")
+            QMessageBox.information(self, tr("Lokal"), tr("{0} ist nicht erreichbar (Laufwerk leer?).", path))
 
     def nav_local(self):
         p = Path(self.l_path.text().strip()).expanduser()
@@ -947,7 +949,7 @@ class FileManagerTab(QWidget):
         try:
             entries = list(self.local_path.iterdir())
         except OSError as exc:
-            QMessageBox.warning(self, "Lokal", f"Ordner nicht lesbar: {exc}")
+            QMessageBox.warning(self, tr("Lokal"), tr("Ordner nicht lesbar: {0}", exc))
             entries = []
         for e in entries:
             try:
@@ -963,10 +965,10 @@ class FileManagerTab(QWidget):
         try:
             from PyQt6.QtCore import QStorageInfo as _SI
             vol = _SI(str(self.local_path))
-            free = f" · {fmt_bytes(vol.bytesAvailable())} frei" if vol.isValid() and vol.bytesTotal() > 0 else ""
+            free = tr(" · {0} frei", fmt_bytes(vol.bytesAvailable())) if vol.isValid() and vol.bytesTotal() > 0 else ""
         except Exception:  # noqa: BLE001
             free = ""
-        self.l_status.setText(f"{len(entries)} Einträge{free}")
+        self.l_status.setText(tr("{0} Einträge{1}", len(entries), free))
         if restore is not None:
             restore()
         self._apply_pending_select(False)
@@ -1005,7 +1007,7 @@ class FileManagerTab(QWidget):
         if b is None:
             return
         path = self.remote_path
-        self.r_status.setText("Lade …")
+        self.r_status.setText(tr("Lade …"))
         self.main.tasks.run(b.list_dir, path, on_ok=lambda entries: self._fill_remote(path, entries),
                             on_fail=lambda exc: self._remote_error(path, exc))
 
@@ -1038,7 +1040,7 @@ class FileManagerTab(QWidget):
         t.setSortingEnabled(True)
         self._filter(t, self.r_filter.text())
         self.r_status.setText(self.main.masker.text(
-            f"{len(entries)} Einträge · {self.main.backend.label if self.main.backend else ''}"))
+            tr("{0} Einträge · {1}", len(entries), self.main.backend.label if self.main.backend else '')))
         if restore is not None:
             restore()
         self._apply_pending_select(True)
@@ -1066,9 +1068,9 @@ class FileManagerTab(QWidget):
     def _set_search_btn(self, remote: bool, running: bool):
         btn = self._search_widgets(remote)[2]
         if running:
-            set_icon_button(btn, "stop", RED, "Stopp", "Suche abbrechen – bisherige Treffer bleiben stehen")
+            set_icon_button(btn, "stop", RED, tr("Stopp"), tr("Suche abbrechen – bisherige Treffer bleiben stehen"))
         else:
-            set_icon_button(btn, "search", YELLOW, "Suchen", "In allen Unterordnern suchen (Enter im Filterfeld)")
+            set_icon_button(btn, "search", YELLOW, tr("Suchen"), tr("In allen Unterordnern suchen (Enter im Filterfeld)"))
 
     def start_search(self, remote: bool, query: str | None = None, root: str | None = None):
         """Sucht in allen Unterordnern und zeigt die Treffer in einem eigenen Fenster. Die Dateiliste bleibt."""
@@ -1109,7 +1111,7 @@ class FileManagerTab(QWidget):
         def fail(exc):
             if current():
                 self._set_search_btn(remote, False)
-                self.main.log(f"Suche „{query}“ in {root}: {exc}", error=True)
+                self.main.log(tr("Suche „{0}“ in {1}: {2}", query, root, exc), error=True)
                 dlg.failed(exc)
 
         if remote:
@@ -1218,44 +1220,44 @@ class FileManagerTab(QWidget):
         m = QMenu(self)
         if sel:
             if remote:
-                m.addAction(f"⬅️ Herunterladen ({len(sel)})\t{MOD}+←", lambda: self.download())
-                m.addAction(f"⬅️ Verschieben nach lokal ({len(sel)})\tUmschalt+F6", lambda: self.download(move=True))
+                m.addAction(tr("⬅️ Herunterladen ({0})\t{1}+←", len(sel), MOD), lambda: self.download())
+                m.addAction(tr("⬅️ Verschieben nach lokal ({0})\tUmschalt+F6", len(sel)), lambda: self.download(move=True))
                 m.addSeparator()
-                m.addAction(f"✂️ Ausschneiden ({len(sel)})\t{MOD}+X", lambda: self.clip_remote(move=True))
-                m.addAction(f"📋 Kopieren ({len(sel)})\t{MOD}+C", lambda: self.clip_remote(move=False))
+                m.addAction(tr("✂️ Ausschneiden ({0})\t{1}+X", len(sel), MOD), lambda: self.clip_remote(move=True))
+                m.addAction(tr("📋 Kopieren ({0})\t{1}+C", len(sel), MOD), lambda: self.clip_remote(move=False))
             else:
-                m.addAction(f"➡️ Hochladen ({len(sel)})\t{MOD}+→", lambda: self.upload())
-                m.addAction(f"➡️ Verschieben auf den Server ({len(sel)})\tUmschalt+F6", lambda: self.upload(move=True))
+                m.addAction(tr("➡️ Hochladen ({0})\t{1}+→", len(sel), MOD), lambda: self.upload())
+                m.addAction(tr("➡️ Verschieben auf den Server ({0})\tUmschalt+F6", len(sel)), lambda: self.upload(move=True))
             if len(sel) == 1 and not sel[0]["dir"]:
-                m.addAction("📝 Im Editor öffnen", lambda: self.edit_file(remote, sel[0]))
+                m.addAction(tr("📝 Im Editor öffnen"), lambda: self.edit_file(remote, sel[0]))
             if len(sel) == 1:
-                m.addAction("✏️ Umbenennen (F2)", lambda: self.rename(remote))
-                m.addAction(f"📋 Pfad kopieren ({MOD}+Umschalt+C)", lambda: self._copy_path(sel[0]["full"]))
+                m.addAction(tr("✏️ Umbenennen (F2)"), lambda: self.rename(remote))
+                m.addAction(tr("📋 Pfad kopieren ({0}+Umschalt+C)", MOD), lambda: self._copy_path(sel[0]["full"]))
             m.addSeparator()
-            m.addAction("🗑️ Löschen" if remote else "🗑️ In den Papierkorb", lambda: self.delete(remote))
+            m.addAction(tr("🗑️ Löschen") if remote else tr("🗑️ In den Papierkorb"), lambda: self.delete(remote))
             m.addSeparator()
         # Synchronisation
         if not remote:
             src = sel[0]["full"] if len(sel) == 1 and sel[0]["dir"] else str(self.local_path)
-            m.addAction(f"🔁 Ordner synchronisieren mit … ({Path(src).name or src})",
+            m.addAction(tr("🔁 Ordner synchronisieren mit … ({0})", Path(src).name or src),
                         lambda: self.main.sync_tab.new_pair(local=src))
         elif self.main.backend is not None:
             src = sel[0]["full"] if len(sel) == 1 and sel[0]["dir"] else self.remote_path
-            m.addAction(f"🔁 Ordner synchronisieren mit … ({posixpath.basename(src) or src})",
+            m.addAction(tr("🔁 Ordner synchronisieren mit … ({0})", posixpath.basename(src) or src),
                         lambda: self.main.sync_tab.new_pair(remote=src, profile=self.main.current_profile_name()))
         if self.main.backend is not None:
-            m.addAction("🔁 Diese beiden Ordner synchron halten (links ⇄ rechts)",
+            m.addAction(tr("🔁 Diese beiden Ordner synchron halten (links ⇄ rechts)"),
                         lambda: self.main.sync_tab.new_pair(local=str(self.local_path), remote=self.remote_path,
                                                             profile=self.main.current_profile_name()))
         m.addSeparator()
         if remote and self._clip:
-            verb = "verschieben" if self._clip["move"] else "kopieren"
-            m.addAction(f"📥 Einfügen – {len(self._clip['paths'])} Element(e) hierher {verb}\t{MOD}+V",
+            verb = tr("verschieben") if self._clip["move"] else tr("kopieren")
+            m.addAction(tr("📥 Einfügen – {0} Element(e) hierher {1}\t{2}+V", len(self._clip['paths']), verb, MOD),
                         self.paste_remote)
             m.addSeparator()
-        m.addAction("📄 Neue Datei …", lambda: self.create_file(remote))
-        m.addAction("📁 Neuer Ordner …", lambda: self.make_dir(remote))
-        m.addAction("🔄 Aktualisieren (F5)", self.refresh_remote if remote else self.refresh_local)
+        m.addAction(tr("📄 Neue Datei …"), lambda: self.create_file(remote))
+        m.addAction(tr("📁 Neuer Ordner …"), lambda: self.make_dir(remote))
+        m.addAction(tr("🔄 Aktualisieren (F5)"), self.refresh_remote if remote else self.refresh_local)
         m.exec(t.viewport().mapToGlobal(pos))
 
     @staticmethod
@@ -1266,12 +1268,12 @@ class FileManagerTab(QWidget):
     # --- Aktionen ------------------------------------------------------------------------
     def _need_backend(self):
         if self.main.backend is None:
-            QMessageBox.information(self, "Nicht verbunden", "Bitte zuerst mit einem Server verbinden.")
+            QMessageBox.information(self, tr("Nicht verbunden"), tr("Bitte zuerst mit einem Server verbinden."))
             return None
         return self.main.backend
 
     def create_file(self, remote: bool):
-        name, ok = QInputDialog.getText(self, "Neue Datei", "Dateiname:")
+        name, ok = QInputDialog.getText(self, tr("Neue Datei"), tr("Dateiname:"))
         name = name.strip()
         if not ok or not name or "/" in name or "\\" in name:
             return
@@ -1281,15 +1283,15 @@ class FileManagerTab(QWidget):
                 return
             target = posixpath.join(self.remote_path, name)
             if name in self._remote_entries:
-                QMessageBox.warning(self, "Neue Datei", "Datei existiert bereits.")
+                QMessageBox.warning(self, tr("Neue Datei"), tr("Datei existiert bereits."))
                 return
             self.main.tasks.run(b.push_bytes, b"", target,
                                 on_ok=lambda _r: (self.refresh_remote(), self.edit_file(True, {"full": target, "name": name})),
-                                on_fail=lambda e: QMessageBox.warning(self, "Neue Datei", str(e)))
+                                on_fail=lambda e: QMessageBox.warning(self, tr("Neue Datei"), str(e)))
         else:
             p = self.local_path / name
             if p.exists():
-                QMessageBox.warning(self, "Neue Datei", "Datei existiert bereits.")
+                QMessageBox.warning(self, tr("Neue Datei"), tr("Datei existiert bereits."))
                 return
             p.touch()
             self.refresh_local()
@@ -1301,7 +1303,7 @@ class FileManagerTab(QWidget):
             return
         d = sel[0]
         old = d.get("name") or (posixpath.basename(d["full"]) if remote else Path(d["full"]).name)
-        new, ok = QInputDialog.getText(self, "Umbenennen", f"Neuer Name für „{old}“:", text=old)
+        new, ok = QInputDialog.getText(self, tr("Umbenennen"), tr("Neuer Name für „{0}“:", old), text=old)
         new = new.strip()
         if not ok or not new or new == old or "/" in new or "\\" in new:
             return
@@ -1312,22 +1314,22 @@ class FileManagerTab(QWidget):
             src = d["full"]
             dst = posixpath.join(posixpath.dirname(src), new)
             self.main.tasks.run(b.rename, src, dst,
-                                on_ok=lambda _r: (self.main.log(f"Umbenannt: {src} → {new}"), self.refresh_remote()),
-                                on_fail=lambda e: QMessageBox.warning(self, "Umbenennen", str(e)))
+                                on_ok=lambda _r: (self.main.log(tr("Umbenannt: {0} → {1}", src, new)), self.refresh_remote()),
+                                on_fail=lambda e: QMessageBox.warning(self, tr("Umbenennen"), str(e)))
         else:
             src = Path(d["full"])
             dst = src.with_name(new)
             if dst.exists():
-                QMessageBox.warning(self, "Umbenennen", f"{new} existiert bereits.")
+                QMessageBox.warning(self, tr("Umbenennen"), tr("{0} existiert bereits.", new))
                 return
             try:
                 src.rename(dst)
             except OSError as exc:
-                QMessageBox.warning(self, "Umbenennen", str(exc))
+                QMessageBox.warning(self, tr("Umbenennen"), str(exc))
             self.refresh_local()
 
     def make_dir(self, remote: bool):
-        name, ok = QInputDialog.getText(self, "Neuer Ordner", "Ordnername:")
+        name, ok = QInputDialog.getText(self, tr("Neuer Ordner"), tr("Ordnername:"))
         name = name.strip()
         if not ok or not name or "/" in name or "\\" in name:
             return
@@ -1336,7 +1338,7 @@ class FileManagerTab(QWidget):
             if b:
                 self.main.tasks.run(b.mkdir, posixpath.join(self.remote_path, name),
                                     on_ok=lambda _r: self.refresh_remote(),
-                                    on_fail=lambda e: QMessageBox.warning(self, "Neuer Ordner", str(e)))
+                                    on_fail=lambda e: QMessageBox.warning(self, tr("Neuer Ordner"), str(e)))
         else:
             (self.local_path / name).mkdir(parents=True, exist_ok=True)
             self.refresh_local()
@@ -1345,14 +1347,14 @@ class FileManagerTab(QWidget):
         sel = self._selected(remote)
         if not sel:
             return
-        names = "\n".join(f"• {d['full']}" for d in sel[:8]) + (f"\n… und {len(sel) - 8} weitere" if len(sel) > 8 else "")
+        names = "\n".join(f"• {d['full']}" for d in sel[:8]) + (tr("\n… und {0} weitere", len(sel) - 8) if len(sel) > 8 else "")
         if remote:
             problems = [p for p in (protocol.delete_problem(d["full"]) for d in sel) if p]
             if problems:
-                QMessageBox.warning(self, "Löschen gesperrt", "\n".join(problems))
+                QMessageBox.warning(self, tr("Löschen gesperrt"), "\n".join(problems))
                 return
-            if QMessageBox.warning(self, "Endgültig löschen?",
-                                   f"Auf dem Server gibt es keinen Papierkorb. Wirklich endgültig löschen?\n\n{names}",
+            if QMessageBox.warning(self, tr("Endgültig löschen?"),
+                                   tr("Auf dem Server gibt es keinen Papierkorb. Wirklich endgültig löschen?\n\n{0}", names),
                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
@@ -1360,10 +1362,10 @@ class FileManagerTab(QWidget):
             if b:
                 paths = [d["full"] for d in sel]
                 self.main.tasks.run(b.delete, paths,
-                                    on_ok=lambda _r: (self.main.log(f"Gelöscht: {', '.join(paths)}"), self.refresh_remote()),
-                                    on_fail=lambda e: (QMessageBox.warning(self, "Löschen", str(e)), self.refresh_remote()))
+                                    on_ok=lambda _r: (self.main.log(tr("Gelöscht: {0}", ', '.join(paths))), self.refresh_remote()),
+                                    on_fail=lambda e: (QMessageBox.warning(self, tr("Löschen"), str(e)), self.refresh_remote()))
         else:
-            if QMessageBox.question(self, "Papierkorb", f"In den Papierkorb verschieben?\n\n{names}") \
+            if QMessageBox.question(self, tr("Papierkorb"), tr("In den Papierkorb verschieben?\n\n{0}", names)) \
                     != QMessageBox.StandardButton.Yes:
                 return
             failed = []
@@ -1381,45 +1383,45 @@ class FileManagerTab(QWidget):
         nach ausdrücklicher Rückfrage endgültig löschen – im Hintergrund, abbrechbar."""
         problems = [p for p in (local_delete_problem(Path(x)) for x in paths) if p]
         if problems:
-            QMessageBox.warning(self, "Löschen gesperrt", "\n".join(problems))
+            QMessageBox.warning(self, tr("Löschen gesperrt"), "\n".join(problems))
             return
-        lst = "\n".join(f"• {p}" for p in paths[:8]) + (f"\n… und {len(paths) - 8} weitere" if len(paths) > 8 else "")
+        lst = "\n".join(f"• {p}" for p in paths[:8]) + (tr("\n… und {0} weitere", len(paths) - 8) if len(paths) > 8 else "")
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Kein Papierkorb")
-        box.setText(f"Konnte nicht in den Papierkorb verschieben:\n\n{lst}")
-        box.setInformativeText("Häufige Gründe:\n"
-                               "• Der Ordner ist größer, als der Papierkorb dieses Laufwerks fassen darf "
-                               "(typisch bei großen Bilderserien)\n"
-                               "• Der Papierkorb ist für dieses Laufwerk ausgeschaltet\n"
-                               "• Eine Datei darin ist gerade in einem anderen Programm geöffnet\n"
-                               "• USB-, externe oder Netzlaufwerke haben oft keinen Papierkorb\n\n"
-                               "Endgültig löschen? Das lässt sich nicht rückgängig machen.")
-        yes = box.addButton("Endgültig löschen", QMessageBox.ButtonRole.DestructiveRole)
-        no = box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowTitle(tr("Kein Papierkorb"))
+        box.setText(tr("Konnte nicht in den Papierkorb verschieben:\n\n{0}", lst))
+        box.setInformativeText(tr("Häufige Gründe:\n"
+                                  "• Der Ordner ist größer, als der Papierkorb dieses Laufwerks fassen darf "
+                                  "(typisch bei großen Bilderserien)\n"
+                                  "• Der Papierkorb ist für dieses Laufwerk ausgeschaltet\n"
+                                  "• Eine Datei darin ist gerade in einem anderen Programm geöffnet\n"
+                                  "• USB-, externe oder Netzlaufwerke haben oft keinen Papierkorb\n\n"
+                                  "Endgültig löschen? Das lässt sich nicht rückgängig machen."))
+        yes = box.addButton(tr("Endgültig löschen"), QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton(tr("Abbrechen"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(no)
         box.exec()
         if box.clickedButton() is not yes:
             return
-        dlg = TransferDialog(self, "Endgültig löschen")
+        dlg = TransferDialog(self, tr("Endgültig löschen"))
         dlg.bar.setRange(0, 0)
         dlg.btn_min.setVisible(False)
 
         def done(res):
             dlg.accept()
             self.refresh_local()
-            msg = f"Endgültig gelöscht: {res['files']} Datei(en) in {len(paths)} Element(en)" + \
-                (" – abgebrochen" if res["cancelled"] else "")
+            msg = tr("Endgültig gelöscht: {0} Datei(en) in {1} Element(en)", res['files'], len(paths)) + \
+                (tr(" – abgebrochen") if res["cancelled"] else "")
             if res["errors"]:
-                self.main.log(msg + f", {len(res['errors'])} Fehler:\n" + "\n".join(res["errors"]), error=True)
-                QMessageBox.warning(self, "Löschen", f"{len(res['errors'])} Fehler:\n\n" + "\n".join(res["errors"][:15]))
+                self.main.log(msg + tr(", {0} Fehler:\n", len(res['errors'])) + "\n".join(res["errors"]), error=True)
+                QMessageBox.warning(self, tr("Löschen"), tr("{0} Fehler:\n\n", len(res['errors'])) + "\n".join(res["errors"][:15]))
             else:
                 self.main.log(msg + " ✔")
 
         def fail(exc):
             dlg.accept()
             self.refresh_local()
-            QMessageBox.warning(self, "Löschen", str(exc))
+            QMessageBox.warning(self, tr("Löschen"), str(exc))
 
         task = self.main.tasks.run(delete_local_job, list(paths), with_task=True, on_ok=done, on_fail=fail,
                                    on_progress=dlg.on_progress)
@@ -1427,23 +1429,23 @@ class FileManagerTab(QWidget):
         dlg.exec()
 
     def _apt_upgrade(self):
-        if QMessageBox.question(self, "apt upgrade", "Alle Pakete auf dem Server aktualisieren (apt-get upgrade -y)?") \
+        if QMessageBox.question(self, "apt upgrade", tr("Alle Pakete auf dem Server aktualisieren (apt-get upgrade -y)?")) \
                 == QMessageBox.StandardButton.Yes:
             self.main.run_cmd("apt-get update && apt-get upgrade -y", as_root=True, timeout=3600, title="apt upgrade")
 
     def _perm(self, template: str):
         sel = self._selected(True)
         if len(sel) != 1:
-            QMessageBox.information(self, "Rechte", "Bitte genau einen Eintrag auf der Server-Seite auswählen.")
+            QMessageBox.information(self, tr("Rechte"), tr("Bitte genau einen Eintrag auf der Server-Seite auswählen."))
             return
         import shlex
         target = sel[0]["full"]
         if problem := protocol.delete_problem(target):
-            QMessageBox.warning(self, "Rechte", problem.replace("gelöscht", "rekursiv geändert"))
+            QMessageBox.warning(self, tr("Rechte"), problem.replace(tr("gelöscht"), tr("rekursiv geändert")))
             return
         user = self.main.current_profile().get("ssh_user", "")
         cmd = template.format(t=shlex.quote(target), u=shlex.quote(user))
-        if QMessageBox.question(self, "Rechte ändern", f"Diesen Befehl als root ausführen?\n\n{cmd}") \
+        if QMessageBox.question(self, tr("Rechte ändern"), tr("Diesen Befehl als root ausführen?\n\n{0}", cmd)) \
                 == QMessageBox.StandardButton.Yes:
             self.main.run_cmd(cmd, as_root=True, on_done=lambda *_: self.refresh_remote())
 
@@ -1455,7 +1457,7 @@ class FileManagerTab(QWidget):
         if not b or not items:
             return
         dest = dest or self.remote_path
-        title = "Verschieben → Server" if move else "Hochladen"
+        title = tr("Verschieben → Server") if move else tr("Hochladen")
         conflicts = [p.name for p in items if p.name in self._remote_entries] if dest == self.remote_path else []
         if conflicts or dest != self.remote_path:
             choice = self._ask_overwrite(title, dest, conflicts, count=len(items), move=move)
@@ -1478,10 +1480,10 @@ class FileManagerTab(QWidget):
         if move:
             problems = [p for p in (protocol.delete_problem(e["full"]) for e in entries) if p]
             if problems:
-                QMessageBox.warning(self, "Verschieben gesperrt", "\n".join(problems).replace("gelöscht", "verschoben"))
+                QMessageBox.warning(self, tr("Verschieben gesperrt"), "\n".join(problems).replace(tr("gelöscht"), tr("verschoben")))
                 return
         dest = Path(dest or self.local_path)
-        title = "Verschieben → lokal" if move else "Herunterladen"
+        title = tr("Verschieben → lokal") if move else tr("Herunterladen")
         conflicts = [e["name"] for e in entries if (dest / e["name"]).exists()]
         skip_same = False
         if conflicts:
@@ -1495,11 +1497,11 @@ class FileManagerTab(QWidget):
                        after=(lambda: (self.refresh_local(), self.refresh_remote())) if move else self.refresh_local)
 
     def _confirm_move(self, count: int, dest: str, to_server: bool) -> bool:
-        where = "lokal (endgültig, nicht in den Papierkorb)" if to_server else "auf dem Server (endgültig)"
+        where = tr("lokal (endgültig, nicht in den Papierkorb)") if to_server else tr("auf dem Server (endgültig)")
         return QMessageBox.question(
-            self, "Verschieben", f"{count} Element(e) nach {self.main.masker.text(dest)} verschieben?\n\n"
-            f"Jede Datei wird {where} gelöscht, sobald sie vollständig angekommen ist. Bricht etwas ab, "
-            "bleibt die Quelle erhalten.") == QMessageBox.StandardButton.Yes
+            self, tr("Verschieben"), tr("{0} Element(e) nach {1} verschieben?\n\n"
+            "Jede Datei wird {2} gelöscht, sobald sie vollständig angekommen ist. Bricht etwas ab, "
+            "bleibt die Quelle erhalten.", count, self.main.masker.text(dest), where)) == QMessageBox.StandardButton.Yes
 
     def _ask_overwrite(self, title: str, dest: str, conflicts: list[str], count: int = 0,
                        move: bool = False) -> bool | None:
@@ -1508,20 +1510,20 @@ class FileManagerTab(QWidget):
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Icon.Question)
         if conflicts:
-            lst = "\n".join(f"• {c}" for c in conflicts[:8]) + (f"\n… und {len(conflicts) - 8} weitere"
+            lst = "\n".join(f"• {c}" for c in conflicts[:8]) + (tr("\n… und {0} weitere", len(conflicts) - 8)
                                                                 if len(conflicts) > 8 else "")
-            box.setText(f"Existiert schon in {self.main.masker.text(dest)}:\n\n{lst}")
+            box.setText(tr("Existiert schon in {0}:\n\n{1}", self.main.masker.text(dest), lst))
         else:
-            box.setText(f"{count} Element(e) nach {self.main.masker.text(dest)} übertragen?")
-        info = ("„Nur neue und geänderte“ überspringt Dateien, die am Ziel schon gleich groß und nicht älter "
-                "sind – damit geht ein abgebrochener Ordner dort weiter, wo er war.")
+            box.setText(tr("{0} Element(e) nach {1} übertragen?", count, self.main.masker.text(dest)))
+        info = (tr("„Nur neue und geänderte“ überspringt Dateien, die am Ziel schon gleich groß und nicht älter "
+                   "sind – damit geht ein abgebrochener Ordner dort weiter, wo er war."))
         if move:
-            info += ("\n\nVERSCHIEBEN: Jede übertragene Datei wird an der Quelle endgültig gelöscht, sobald sie "
-                     "vollständig angekommen ist. Übersprungene Dateien bleiben an der Quelle liegen.")
+            info += (tr("\n\nVERSCHIEBEN: Jede übertragene Datei wird an der Quelle endgültig gelöscht, sobald sie "
+                        "vollständig angekommen ist. Übersprungene Dateien bleiben an der Quelle liegen."))
         box.setInformativeText(info)
-        smart = box.addButton("Nur neue und geänderte", QMessageBox.ButtonRole.AcceptRole)
-        allb = box.addButton("Alle ersetzen", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        smart = box.addButton(tr("Nur neue und geänderte"), QMessageBox.ButtonRole.AcceptRole)
+        allb = box.addButton(tr("Alle ersetzen"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("Abbrechen"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(smart)
         box.exec()
         clicked = box.clickedButton()
@@ -1539,7 +1541,7 @@ class FileManagerTab(QWidget):
         if move:
             problems = [p for p in (protocol.delete_problem(d["full"]) for d in sel) if p]
             if problems:
-                QMessageBox.warning(self, "Ausschneiden", "\n".join(problems).replace("gelöscht", "verschoben"))
+                QMessageBox.warning(self, tr("Ausschneiden"), "\n".join(problems).replace(tr("gelöscht"), tr("verschoben")))
                 return
         self._clip = {"move": move, "paths": [d["full"] for d in sel], "names": [d["name"] for d in sel],
                       "profile": self.main.current_profile_name()}
@@ -1554,21 +1556,21 @@ class FileManagerTab(QWidget):
         if not c:
             self.r_clip.setVisible(False)
             return
-        what = c["names"][0] if len(c["names"]) == 1 else f"{len(c['names'])} Elemente"
-        icon, verb = ("✂️", "ausgeschnitten") if c["move"] else ("📋", "kopiert")
-        self.r_clip.setText(self.main.masker.text(f"{icon} {what} {verb} – im Zielordner {MOD}+V ") +
-                            "· <a href='x' style='color:#5c6370;'>verwerfen</a>")
+        what = c["names"][0] if len(c["names"]) == 1 else tr("{0} Elemente", len(c['names']))
+        icon, verb = ("✂️", tr("ausgeschnitten")) if c["move"] else ("📋", tr("kopiert"))
+        self.r_clip.setText(self.main.masker.text(tr("{0} {1} {2} – im Zielordner {3}+V ", icon, what, verb, MOD)) +
+                            tr("· <a href='x' style='color:#5c6370;'>verwerfen</a>"))
         self.r_clip.setVisible(True)
 
     def paste_remote(self):
         c = self._clip
         if not c:
-            QMessageBox.information(self, "Einfügen", f"Zuerst auf der Server-Seite Dateien mit {MOD}+X "
-                                    f"(verschieben) oder {MOD}+C (kopieren) merken.")
+            QMessageBox.information(self, tr("Einfügen"), tr("Zuerst auf der Server-Seite Dateien mit {0}+X "
+                                    "(verschieben) oder {1}+C (kopieren) merken.", MOD, MOD))
             return
         if c["profile"] != self.main.current_profile_name():
-            QMessageBox.warning(self, "Einfügen", "Die gemerkten Dateien gehören zu einem anderen Server. "
-                                "Einfügen geht nur auf demselben Server.")
+            QMessageBox.warning(self, tr("Einfügen"), tr("Die gemerkten Dateien gehören zu einem anderen Server. "
+                                "Einfügen geht nur auf demselben Server."))
             return
         b = self._need_backend()
         if not b:
@@ -1577,22 +1579,22 @@ class FileManagerTab(QWidget):
         try:
             check_paste(c["paths"], dest, c["move"])
         except PasteError as exc:
-            QMessageBox.warning(self, "Einfügen", self.main.masker.text(str(exc)))
+            QMessageBox.warning(self, tr("Einfügen"), self.main.masker.text(str(exc)))
             return
         conflicts = [n for n in c["names"] if n in self._remote_entries]
         overwrite = False
         if conflicts:
-            lst = "\n".join(f"• {n}" for n in conflicts[:8]) + (f"\n… und {len(conflicts) - 8} weitere"
+            lst = "\n".join(f"• {n}" for n in conflicts[:8]) + (tr("\n… und {0} weitere", len(conflicts) - 8)
                                                                if len(conflicts) > 8 else "")
-            if QMessageBox.warning(self, "Ersetzen?", self.main.masker.text(
-                    f"Existiert schon in {dest}:\n\n{lst}\n\nErsetzen? (Gleichnamige Dateien werden überschrieben, "
-                    "Ordner zusammengeführt.)"),
+            if QMessageBox.warning(self, tr("Ersetzen?"), self.main.masker.text(
+                    tr("Existiert schon in {0}:\n\n{1}\n\nErsetzen? (Gleichnamige Dateien werden überschrieben, "
+                       "Ordner zusammengeführt.)", dest, lst)),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
             overwrite = True
         move = c["move"]
-        title = "Verschieben auf dem Server" if move else "Kopieren auf dem Server"
+        title = tr("Verschieben auf dem Server") if move else tr("Kopieren auf dem Server")
         dlg = TransferDialog(self, title)
         dlg.bar.setRange(0, 0)                       # bis die Größe bekannt ist: „läuft“
         self.main.transfers_running = getattr(self.main, "transfers_running", 0) + 1
@@ -1607,19 +1609,19 @@ class FileManagerTab(QWidget):
             finished()
             n = len(paths)
             if res.get("cancelled"):
-                msg = f"{title}: abgebrochen"
+                msg = tr("{0}: abgebrochen", title)
                 if not move:
-                    msg += f" – im Ziel {dest} kann eine unvollständige Kopie liegen"
+                    msg += tr(" – im Ziel {0} kann eine unvollständige Kopie liegen", dest)
                 self.main.log(msg, error=True)
                 QMessageBox.information(self, title, self.main.masker.text(msg + "."))
             elif res.get("ok"):
-                how = " (sofort – gleiche Platte)" if res.get("instant") else ""
-                self.main.log(f"{title}: {n} Element(e) → {dest}{how} · Dauer {fmt_duration(dlg.elapsed())} ✔")
+                how = tr(" (sofort – gleiche Platte)") if res.get("instant") else ""
+                self.main.log(tr("{0}: {1} Element(e) → {2}{3} · Dauer {4} ✔", title, n, dest, how, fmt_duration(dlg.elapsed())))
                 if move:
                     self.clear_clip()
             else:
-                out = res.get("output") or f"Rückgabewert {res.get('rc')}"
-                self.main.log(f"{title} fehlgeschlagen:\n{out}", error=True)
+                out = res.get("output") or tr("Rückgabewert {0}", res.get('rc'))
+                self.main.log(tr("{0} fehlgeschlagen:\n{1}", title, out), error=True)
                 QMessageBox.warning(self, title, self.main.masker.text(out[-2000:]))
 
         def fail(exc):
@@ -1644,16 +1646,16 @@ class FileManagerTab(QWidget):
             dlg.accept()
             extra = []
             if res.get("skipped"):
-                extra.append(f"{res['skipped']} übersprungen (schon vorhanden)")
+                extra.append(tr("{0} übersprungen (schon vorhanden)", res['skipped']))
             if res.get("resumed"):
-                extra.append(f"{res['resumed']} fortgesetzt")
+                extra.append(tr("{0} fortgesetzt", res['resumed']))
             if res.get("moved"):
-                extra.append(f"{res['moved']} an der Quelle gelöscht")
-            msg = f"{title}: {res['count']} Datei(en)" + (f" · {', '.join(extra)}" if extra else "") + \
-                f" · Dauer {fmt_duration(dlg.elapsed())}" + (" – abgebrochen" if res["cancelled"] else "")
+                extra.append(tr("{0} an der Quelle gelöscht", res['moved']))
+            msg = tr("{0}: {1} Datei(en)", title, res['count']) + (f" · {', '.join(extra)}" if extra else "") + \
+                tr(" · Dauer {0}", fmt_duration(dlg.elapsed())) + (tr(" – abgebrochen") if res["cancelled"] else "")
             if res["errors"]:
-                self.main.log(msg + f", {len(res['errors'])} Fehler:\n" + "\n".join(res["errors"]), error=True)
-                QMessageBox.warning(self, title, f"{len(res['errors'])} Fehler:\n\n" + "\n".join(res["errors"][:15]))
+                self.main.log(msg + tr(", {0} Fehler:\n", len(res['errors'])) + "\n".join(res["errors"]), error=True)
+                QMessageBox.warning(self, title, tr("{0} Fehler:\n\n", len(res['errors'])) + "\n".join(res["errors"][:15]))
             else:
                 self.main.log(msg + " ✔")
             after()
@@ -1681,7 +1683,7 @@ class FileManagerTab(QWidget):
                 return
             dec = _decode_text(data)
             if dec is None:
-                QMessageBox.information(self, "Editor", "Keine UTF-8-Textdatei – Bearbeiten wäre unsicher.")
+                QMessageBox.information(self, "Editor", tr("Keine UTF-8-Textdatei – Bearbeiten wäre unsicher."))
                 return
             text, eol = dec
             dlg = FileEditorDialog(self, p.name, text, str(p))
@@ -1705,19 +1707,19 @@ class FileManagerTab(QWidget):
             edited = dlg.content()
 
             def save_failed(e):
-                QMessageBox.critical(self, "Speichern fehlgeschlagen", f"{path}\n\n{e}\n\nDer Editor öffnet sich "
-                                     "wieder mit deinem Text, damit nichts verloren geht.")
+                QMessageBox.critical(self, tr("Speichern fehlgeschlagen"), tr("{0}\n\n{1}\n\nDer Editor öffnet sich "
+                                     "wieder mit deinem Text, damit nichts verloren geht.", path, e))
                 open_editor(edited, eol)
 
             self.main.tasks.run(b.push_bytes, edited.replace("\n", eol).encode("utf-8"), path,
-                                on_ok=lambda _r: (self.main.log(f"Gespeichert: {path} (Besitzer und Rechte unverändert)"),
+                                on_ok=lambda _r: (self.main.log(tr("Gespeichert: {0} (Besitzer und Rechte unverändert)", path)),
                                                   self.refresh_remote()),
                                 on_fail=save_failed)
 
         def loaded(data: bytes):
             dec = _decode_text(data)
             if dec is None:
-                QMessageBox.information(self, "Editor", "Keine UTF-8-Textdatei – Bearbeiten wäre unsicher.")
+                QMessageBox.information(self, "Editor", tr("Keine UTF-8-Textdatei – Bearbeiten wäre unsicher."))
                 return
             open_editor(*dec)
 

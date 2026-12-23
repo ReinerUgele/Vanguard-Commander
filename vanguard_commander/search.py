@@ -20,6 +20,8 @@ import shlex
 import time
 from typing import Callable
 
+from .i18n import tr
+
 DEFAULT_LIMIT = 2000
 # Pseudo-Dateisysteme, die bei einer Suche ab / nur Zeit kosten und Unsinn liefern
 REMOTE_PRUNE = ("/proc", "/sys", "/dev", "/run")
@@ -41,7 +43,7 @@ def remote_find_command(root: str, query: str, limit: int = DEFAULT_LIMIT) -> st
     """Shell-Befehl, der je Treffer eine Zeile ``Typ<TAB>Größe<TAB>mtime<TAB>Pfad`` ausgibt."""
     pat = pattern_for(query)
     if not pat:
-        raise ValueError("Leerer Suchbegriff")
+        raise ValueError(tr("Leerer Suchbegriff"))
     test = f"-ipath {shlex.quote('*/' + pat.lstrip('/'))}" if uses_path(query) else f"-iname {shlex.quote(pat)}"
     prune = "\\( " + " -o ".join(f"-path {p}" for p in REMOTE_PRUNE) + " \\) -prune -o"
     r = shlex.quote(root)
@@ -130,7 +132,7 @@ def local_search(root: str, query: str, cancelled: Callable[[], bool],
                  on_progress: Callable[[int, str], None] = lambda n, d: None, limit: int = DEFAULT_LIMIT) -> dict:
     pat = pattern_for(query).lower()
     if not pat:
-        raise ValueError("Leerer Suchbegriff")
+        raise ValueError(tr("Leerer Suchbegriff"))
     by_path = uses_path(query)
     hits: list[dict] = []
     truncated = False
