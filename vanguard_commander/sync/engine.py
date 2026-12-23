@@ -34,6 +34,8 @@ from .sides import SYNC_DIR, Side
 from .state import BaseEntry, StateDB
 
 MB = 1024 * 1024
+KEEP_FOREVER = 36500           # Papierkorb-Frist „immer behalten“
+TIDY_EVERY_S = 6 * 3600        # Papierkorb und Protokoll ohne Anlass nur so oft aufräumen
 TRANSFER_OPS = ("up", "down", "conflict", "conflict_r", "conflict_l")
 
 
@@ -128,6 +130,7 @@ class SyncPlan:
     warnings: list = field(default_factory=list)
     repeat: list = field(default_factory=list)       # [(Datei, Anzahl in der letzten Stunde)]
     excl_trash: bool = False           # jetzt Ausgeschlossenes am Ziel in den Papierkorb
+    unreadable: list = field(default_factory=list)   # nicht lesbare Ordner/Dateien (dort passiert nichts)
     ask: list = field(default_factory=list)          # Konflikte, über die du entscheidest (Modus „fragen“)
 
     def count(self, *ops: str) -> int:
@@ -166,8 +169,19 @@ class SyncEngine:
     def plan(self, task) -> SyncPlan:
         task.progress.emit(("text", "Lese beide Seiten …"))
         # nur herunterladen: auf dem Server nichts anlegen; nur hochladen: auf dem PC nichts anlegen
-        self.local.ensure_root(create=self.cfg.direction != "up")
-        self.remote.ensure_root(create=self.cfg.direction != "down")
+        # Gab es schon einen Abgleich, wird ein verschwundener Ordner nie neu (leer) angelegt: das sähe aus, als wären
+        # alle Dateien gelöscht – dabei ist meist nur ein Laufwerk nicht eingebunden oder der Ordner umbenannt.
+        B = {rel: b for rel, b in self.db.base().items()}
+        for side, where, create in ((self.local, "auf dem PC" if self.local.is_local else "auf dem Quell-Server",
+                                     self.cfg.direction != "up"),
+                                    (self.remote, "auf dem Server", self.cfg.direction != "down")):
+            try:
+                side.ensure_root(create=create and not B)
+            except Exception as exc:
+                if B and (isinstance(exc, FileNotFoundError) or "Kein Ordner" in str(exc) or "No such file" in str(exc)):
+                    raise RuntimeError(f"Der Ordner {side.root} {where} ist nicht da – nichts geändert. Laufwerk nicht "
+                                       "eingebunden oder Ordner umbenannt?") from exc
+                raise
         rules = self.cfg.rules()
         L = self.local.list(rules)
         R = self.remote.list(rules)
@@ -177,7 +191,7 @@ class SyncEngine:
             L, R = rules.apply(L), rules.apply(R)
         busy = set(getattr(self.local, "busy", set())) | set(getattr(self.remote, "busy", set()))
         self.unsafe = list(getattr(self.remote, "unsafe", []))
-        B = {rel: b for rel, b in self.db.base().items()}
+        unreadable = set(self.local.unreadable) | set(self.remote.unreadable)
         self.decisions = self.db.get_json("decisions", {})
 
         # Ausnahmen geändert und „am Ziel in den Papierkorb“ gewählt: nur Dateien, die der Sync selbst dorthin
@@ -200,8 +214,22 @@ class SyncEngine:
 
         base = {rel: (b.l_size, b.l_mtime, b.r_size, b.r_mtime, b.sha) for rel, b in B.items()}
         rels = sorted(set(L) | set(R) | set(B))
+        if unreadable:
+            # Unter einem nicht lesbaren Ordner fehlt alles in der Liste – das heißt nicht „gelöscht“. Bis er wieder
+            # lesbar ist, bleibt dort auf beiden Seiten alles, wie es ist.
+            def hidden(rel: str) -> bool:
+                parts = rel.split("/")
+                return any("/".join(parts[:i]) in unreadable for i in range(1, len(parts) + 1))
+            rels = [r for r in rels if not hidden(r)]
         ls = core.states(rels, L, base, True)
         rs = core.states(rels, R, base, False)
+        # Einmalig nach dem Update auf 6.5.0 Beta 2: frühere Fassungen konnten eine Änderung verpassen, die genau
+        # während eines Laufs passierte. Alle je übertragenen Dateien einmal per Prüfsumme nachsehen.
+        if self.db.get("source_stat_ok") != "1":
+            for r in self.db.transferred():
+                for st in (ls, rs):
+                    if st.get(r) == SAME:
+                        st[r] = CHECK
         need_l = [r for r in rels if ls[r] in (NEW, CHECK)]
         need_r = [r for r in rels if rs[r] in (NEW, CHECK)]
         task.progress.emit(("text", f"Prüfsummen: {len(need_l)} lokal, {len(need_r)} auf dem Server …"))
@@ -228,7 +256,7 @@ class SyncEngine:
         total = max(len(B), len(L), len(R))
         sig = f"{rules.signature()}|{self.cfg.direction}"
         plan = SyncPlan(acts, L, R, lsha, rsha, total, destructive, False, "", initial, rules=rules, sig=sig,
-                        excl_trash=bool(excl_del))
+                        excl_trash=bool(excl_del), unreadable=sorted(unreadable))
         plan.ask = [{"rel": a.rel, "why": a.note, "l_sha": a.sha2, "r_sha": a.sha,
                      "l_size": L[a.rel][0], "l_mtime": L[a.rel][1], "r_size": R[a.rel][0], "r_mtime": R[a.rel][1]}
                     for a in acts if a.op == "ask" and a.rel in L and a.rel in R]
@@ -269,6 +297,12 @@ class SyncEngine:
         elif total and destructive >= self.cfg.brake_min and destructive * 100.0 / total > self.cfg.brake_percent:
             dbrake = (f"{destructive} von {total} Dateien ({destructive * 100 // total} %) würden gelöscht "
                       f"oder überschrieben (Grenze {self.cfg.brake_percent:g} %)")
+        # Eine Seite plötzlich ganz leer? Fast immer ein nicht eingebundenes Laufwerk – auch bei kleinen Paaren fragen
+        if len(B) >= 2 and (n_del := plan.count("del_l", "del_r")):
+            for cur, where in ((L, "auf dem PC"), (R, "auf dem Server")):
+                if not cur:
+                    dbrake = (f"Der Ordner {where} ist leer – {n_del} Dateien kämen auf der anderen Seite in den "
+                              "Papierkorb. Laufwerk nicht eingebunden?")
         if dbrake and not brake:
             brake, kind, why = True, "notbremse", dbrake
         elif dbrake and kind == "vorschau" and not initial:
@@ -338,6 +372,9 @@ class SyncEngine:
         except Exception as exc:
             self.db.finish_run(run_id, "Fehler", {"fehler": str(exc)})
             raise
+        for rel in plan.unreadable[:50]:
+            self.db.log(run_id, "nicht lesbar", rel, "nicht lesbar (Rechte, gesperrt?) – dort wird nichts geändert und "
+                                                     "nichts als gelöscht gewertet", ok=False)
         for full in getattr(self, "unsafe", [])[:50]:
             self.db.log(run_id, "skip", full[-200:], "Name vom Server abgelehnt („..“, „\\“ oder außerhalb des "
                                                      "Ordners) – wird nie übernommen", ok=False)
@@ -375,6 +412,21 @@ class SyncEngine:
 
         def log(a: Action, msg: str = "", ok: bool = True, rel: str | None = None, sha: str | None = None):
             self.db.log(run_id, a.op, rel or a.rel, msg or a.note, a.sha if sha is None else sha, ok)
+
+        # Wurde das Ziel seit dem Auflisten geändert (jemand speichert gerade)? Dann jetzt nicht überschreiben oder
+        # löschen – der nächste Abgleich sieht beide Änderungen und behandelt sie als Konflikt.
+        later: dict[str, str] = {}
+        for side, cur, ops in ((self.remote, R, ("up", "del_r")), (self.local, L, ("down", "del_l"))):
+            hit = [a.rel for a in acts if a.op in ops and a.rel in cur]
+            if hit and not task.cancelled():
+                now = side.restat(hit)
+                for rel in hit:
+                    if rel in now and not _same(now[rel], cur[rel]):
+                        later[rel] = "wurde gerade geändert – kommt beim nächsten Abgleich dran"
+        if later:
+            for rel, why in later.items():
+                self.db.log(run_id, "skip", rel, why)
+            acts = [a for a in acts if a.rel not in later]
 
         # 1) Konflikte: eine Fassung umbenennen, dann beide übertragen
         uploads: list[tuple[str, str, Action]] = []      # (rel, sha, Aktion)
@@ -469,6 +521,20 @@ class SyncEngine:
                     done[rel] = Action("down", rel, sha)
                     log(a, "heruntergeladen, Prüfsumme bestätigt" + (big if rel in no_trash else ""), rel=rel, sha=sha)
 
+        # Quelle während der Übertragung geändert oder verschwunden → kein Fehler, nur zu früh: nächster Abgleich
+        for side, cur, items in ((self.remote, R, downloads), (self.local, L, uploads)):
+            failed = [rel for rel, _s, _a in items if rel in errors and rel in cur]
+            if failed and not task.cancelled():
+                try:
+                    now = side.restat(failed)
+                except Exception:  # noqa: BLE001 – z. B. Verbindung weg: dann bleibt es ein Fehler
+                    continue
+                for rel in failed:
+                    if rel not in now or not _same(now[rel], cur[rel]):
+                        errors.pop(rel)
+                        later[rel] = "während der Übertragung geändert – kommt beim nächsten Abgleich dran"
+                        self.db.log(run_id, "skip", rel, later[rel])
+
         # Entschiedene Konflikte merken: Wo liegt die unterlegene Fassung? (für „Rückgängig“)
         hist = self.db.get_json("conflict_history", [])
         decided = self.db.get_json("decisions", {})
@@ -483,27 +549,29 @@ class SyncEngine:
         self.db.put_json("ask_pending", plan.ask)
 
         # 5) Stand festhalten – nur für Dateien, die jetzt wirklich auf beiden Seiten gleich sind
-        rules = plan.rules or self.cfg.rules()
-        L2 = self.local.list(rules)
-        R2 = self.remote.list(rules)
+        #    Quelle: ihr Stand von VOR der Übertragung. Ändert sie sich währenddessen, passt der Stand beim nächsten
+        #    Lauf nicht mehr und die neue Fassung wird geholt (mit dem Stand von danach bliebe sie für immer liegen).
+        #    Ziel: der Stand danach – nur für die wirklich geschriebenen Dateien, ohne alles neu aufzulisten.
+        L2 = self.local.restat([r for r, a in done.items() if a.op == "down"])
+        R2 = self.remote.restat([r for r, a in done.items() if a.op == "up"])
         new_base: list[BaseEntry] = []
         drop: list[str] = []
         for a in acts:
-            if a.rel in errors:
+            if a.rel in errors or a.rel in later:
                 continue
-            if a.op in ("record", "touch") and a.rel in L2 and a.rel in R2:
-                new_base.append(BaseEntry(a.rel, *L2[a.rel], *R2[a.rel], a.sha))
+            if a.op in ("record", "touch") and a.rel in L and a.rel in R:
+                new_base.append(BaseEntry(a.rel, *L[a.rel], *R[a.rel], a.sha))
                 if a.op == "record":
                     log(a, "auf beiden Seiten gleich")
             elif a.op == "drop" or (a.op in ("del_l", "del_r") and a.rel in done):
                 drop.append(a.rel)
         for rel, a in done.items():
-            if a.op not in ("up", "down", "record"):
+            if a.op not in ("up", "down"):
                 continue
-            # Ist die Quelle während des Laufs verschwunden, gilt ihr Stand von vorher: dann erkennt der
-            # nächste Lauf eine Löschung – statt die gerade übertragene Datei für „neu“ zu halten und zurückzuschicken.
-            lst = L2.get(rel) or (L.get(rel) if a.op == "up" else None)
-            rst = R2.get(rel) or (R.get(rel) if a.op == "down" else None)
+            # Ist die Quelle während des Laufs verschwunden, erkennt der nächste Lauf so eine Löschung – statt die
+            # gerade übertragene Datei für „neu“ zu halten und zurückzuschicken.
+            lst = L2.get(rel) if a.op == "down" else L.get(rel) or L.get(renamed_src(rel, renamed_l))
+            rst = R2.get(rel) if a.op == "up" else R.get(rel)
             if lst and rst:
                 new_base.append(BaseEntry(rel, *lst, *rst, a.sha))
         self.db.drop_base(drop)
@@ -512,10 +580,11 @@ class SyncEngine:
             if a.op == "skip":
                 log(a, a.note)
         purged, trash_bytes = 0, 0
+        tidy = self._tidy_due(stamp, done, plan)
         # Papierkorb nur auf Seiten aufräumen, auf die dieses Paar schreibt – älter als die Frist, dann nach Größe
-        days = self.cfg.trash_days or 1
+        days = 0 if self.cfg.trash_days >= KEEP_FOREVER else self.cfg.trash_days or 1       # 0 = keine Altersgrenze
         for side, written in ((self.local, self.cfg.direction != "up"), (self.remote, self.cfg.direction != "down")):
-            if not written:
+            if not written or not tidy:
                 continue
             try:
                 removed, size = side.purge_trash(days, self.cfg.trash_max_mb * MB, keep=stamp)
@@ -526,17 +595,31 @@ class SyncEngine:
             trash_bytes += size
             for st, nbytes, why in removed:
                 self.db.log(run_id, "papierkorb", f"{side.label}: {st}", f"{why} – {_gb(nbytes)} entfernt")
+        if tidy:
+            self.db.put_json("trash_state", {"ts": time.time(), "bytes": trash_bytes})
+            self.db.tidy()
+        else:
+            trash_bytes = int(self.db.get_json("trash_state", {}).get("bytes", 0))
         if plan.excl_trash or self.db.get("trash_excluded"):
             self.db.put("trash_excluded", "")
+        if not task.cancelled() and not errors:
+            self.db.put("source_stat_ok", "1")
         self.db.commit()
         status = "abgebrochen" if task.cancelled() else ("Fehler" if errors else
                                                            "Entscheidung nötig" if plan.ask else "synchron")
         summary = {**plan.summary(), "kern": core.name(), "fehler": len(errors), "papierkorb_aufgeräumt": purged,
+                   "später": len(later), "nicht_lesbar": len(plan.unreadable),
                    "papierkorb_bytes": trash_bytes, "dateien": len(self.db.base())}
         if status in ("synchron", "Entscheidung nötig") and self.cfg.initial in ("local", "remote"):
             self.db.put("initial_done", "1")      # ab jetzt normaler Abgleich in der gewählten Richtung
         self.db.finish_run(run_id, status, summary)
         return {"status": status, "errors": errors, "plan": plan, "run_id": run_id, **summary}
+
+    def _tidy_due(self, stamp: str, done: dict, plan: SyncPlan) -> bool:
+        """Papierkorb nachsehen: nur wenn dieser Lauf etwas geändert hat, sonst alle 6 Stunden."""
+        if done or plan.excl_trash:
+            return True
+        return time.time() - float(self.db.get_json("trash_state", {}).get("ts", 0)) > TIDY_EVERY_S
 
     # ------------------------------------------------------------------------------- Rückgängig
     def undo_decision(self, entry: dict) -> str:
@@ -567,6 +650,11 @@ class SyncEngine:
 
 def _gb(n: int) -> str:
     return f"{n / 1024 ** 3:.1f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.1f} MB" if n >= MB else f"{n / 1024:.0f} KB"
+
+
+def _same(a: tuple, b: tuple) -> bool:
+    """Gleicher Stand (Größe, Zeit) – ganze Sekunden, weil der Server nur die liefert."""
+    return a[0] == b[0] and abs(a[1] - b[1]) < 1.0
 
 
 def renamed_src(rel: str, renamed: dict[str, str]) -> str:

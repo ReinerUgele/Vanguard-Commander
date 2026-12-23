@@ -102,6 +102,9 @@ def _hide_on_windows(path: Path) -> None:
         pass
 
 
+SHA_CHUNK_BYTES = 2 * 1024 ** 3
+
+
 def file_sha(path: str | Path, cancelled=lambda: False) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -116,6 +119,8 @@ class Side:
     is_local = False
     label = ""
     busy: set = set()          # Datenbanken, die gerade geöffnet sind (nach list() gefüllt)
+    # Ordner/Dateien, die sich nicht lesen ließen (nach list() gefüllt). Was darunter fehlt, gilt NICHT als gelöscht.
+    unreadable: set = set()
 
     def list(self, rules) -> dict[str, tuple[int, float]]:
         raise NotImplementedError
@@ -201,12 +206,21 @@ class LocalSide(Side):
         rules = Rules.of(rules)
         got = core.list_local(self.root, rules)            # Rust-Kern (sonst unten die Python-Fassung)
         if got is not None:
-            out, self.busy = got
+            out, self.busy, self.unreadable = got
+            self._check_listed()
             return out
         out: dict[str, tuple[int, float]] = {}
         self.busy: set[str] = set()
+        self.unreadable: set[str] = set()
         root = str(self.root)
-        for cur, dirs, files in os.walk(root, followlinks=False):
+
+        def unread(exc: OSError) -> None:
+            rel = os.path.relpath(exc.filename or root, root).replace(os.sep, "/")
+            rel = "" if rel == "." else rel
+            if not rel or not isinstance(exc, FileNotFoundError):
+                self.unreadable.add(rel)
+
+        for cur, dirs, files in os.walk(root, onerror=unread, followlinks=False):
             rel_dir = os.path.relpath(cur, root).replace(os.sep, "/")
             rel_dir = "" if rel_dir == "." else rel_dir
             low_files = {f.lower() for f in files}
@@ -230,12 +244,20 @@ class LocalSide(Side):
                     continue
                 try:
                     st = os.lstat(full)
+                except FileNotFoundError:
+                    continue
                 except OSError:
+                    self.unreadable.add(rel)
                     continue
                 if os.path.islink(full) or not os.path.isfile(full):
                     continue
                 out[rel] = (st.st_size, st.st_mtime)
+        self._check_listed()
         return out
+
+    def _check_listed(self) -> None:
+        if "" in self.unreadable:
+            raise OSError(f"Ordner {self.root} lässt sich nicht lesen – nichts geändert")
 
     def restat(self, rels: list[str]) -> dict[str, tuple[int, float]]:
         out = {}
@@ -404,6 +426,7 @@ class RemoteSide(Side):
         self.backend = backend
         self.root = root.rstrip("/") or "/"
         self.label = label
+        self._sizes: dict[str, int] = {}         # aus der letzten Auflistung (Zeitgrenze der Prüfsummen)
 
     def abs(self, rel: str) -> str:
         _check_rel(rel)
@@ -425,8 +448,12 @@ class RemoteSide(Side):
 
     def list(self, rules) -> dict[str, tuple[int, float]]:
         rules = Rules.of(rules)
-        files, _dirs = self.backend.scan(self.root)
         prefix = self.root.rstrip("/") + "/"
+        files, unreadable = self.backend.scan_tree(self.root) if hasattr(self.backend, "scan_tree") else \
+            (self.backend.scan(self.root)[0], [])
+        self.unreadable = {p[len(prefix):].strip("/") if p.startswith(prefix) else "" for p in unreadable}
+        if "" in self.unreadable:
+            raise OSError(f"Ordner {self.root} auf dem Server lässt sich nicht lesen – nichts geändert")
         raw = {}
         self.busy = set()
         self.unsafe: list[str] = []
@@ -440,13 +467,30 @@ class RemoteSide(Side):
             if (db := busy_of(rel)) is not None:
                 self.busy.add(db)
             raw[rel] = (int(f.get("size", 0)), float(f.get("mtime") or 0))
+        self._sizes = {rel: v[0] for rel, v in raw.items()}
         return rules.apply(raw)              # Muster und Erkennung nach Inhalt (aus derselben Liste)
 
     def restat(self, rels: list[str]) -> dict[str, tuple[int, float]]:
-        busy = self.busy
-        allf = self.scan_all()                 # eine Auflistung; der Stand „geöffneter Datenbanken“ bleibt
-        self.busy = busy
-        return {r: allf[r] for r in rels if r in allf}
+        """Größe und Zeit nur dieser Dateien – ein Shell-Aufruf je Paket statt den ganzen Ordner aufzulisten."""
+        out: dict[str, tuple[int, float]] = {}
+        for i in range(0, len(rels), self.CHUNK * 4):
+            chunk = rels[i:i + self.CHUNK * 4]
+            lines = ["stat -c 'VCST %s %Y' / >/dev/null 2>&1 && echo VCSTAT"]       # GNU und BusyBox
+            for n, rel in enumerate(chunk):
+                p = shlex.quote(self.abs(rel))
+                lines.append(f"[ -f {p} ] && [ ! -L {p} ] && stat -c '{n} %s %Y' -- {p}")
+            lines.append("true")
+            txt = self._sh("\n".join(lines)).splitlines()
+            if "VCSTAT" not in txt:                                                  # kein brauchbares stat
+                keep = (self.busy, self.unreadable)
+                allf = self.scan_all()
+                self.busy, self.unreadable = keep
+                return {r: allf[r] for r in rels if r in allf}
+            for line in txt:
+                m = re.match(r"^(\d+) (\d+) (-?\d+)$", line.strip())
+                if m and int(m[1]) < len(chunk):
+                    out[chunk[int(m[1])]] = (int(m[2]), float(m[3]))
+        return out
 
     def read_text(self, rel: str, limit: int = GITIGNORE_MAX) -> str | None:
         try:
@@ -469,18 +513,35 @@ class RemoteSide(Side):
             out[path] = line[:64].lower()
         return out
 
-    def sha_abs(self, paths: list[str], cancelled=lambda: False) -> dict[str, str]:
+    def _sha_chunks(self, paths: list[str], sizes: dict[str, int]):
+        """Pakete nach Anzahl und Größe: große Archive einzeln, damit Abbrechen zwischendurch greift."""
+        cur: list[str] = []
+        total = 0
+        for p in paths:
+            n = sizes.get(p, 0)
+            if cur and (len(cur) >= self.CHUNK or total + n > SHA_CHUNK_BYTES):
+                yield cur
+                cur, total = [], 0
+            cur.append(p)
+            total += n
+        if cur:
+            yield cur
+
+    def sha_abs(self, paths: list[str], cancelled=lambda: False, sizes: dict[str, int] | None = None) -> dict[str, str]:
         out = {}
-        for i in range(0, len(paths), self.CHUNK):
+        sizes = sizes or {}
+        for chunk in self._sha_chunks(paths, sizes):
             if cancelled():
                 break
-            chunk = paths[i:i + self.CHUNK]
+            # Eine NAS schafft oft nur 50 MB/s – die Zeitgrenze wächst mit der Menge
+            limit = 600 + sum(sizes.get(p, 0) for p in chunk) // (10 * 1024 * 1024)
             out.update(self._parse_sums(self._sh("sha256sum -- " + " ".join(shlex.quote(p) for p in chunk) +
-                                                 " 2>/dev/null; true")))
+                                                 " 2>/dev/null; true", limit)))
         return out
 
     def sha(self, rels: list[str], cancelled=lambda: False) -> dict[str, str]:
-        got = self.sha_abs([self.abs(r) for r in rels], cancelled)
+        got = self.sha_abs([self.abs(r) for r in rels], cancelled,
+                           {self.abs(r): self._sizes[r] for r in rels if r in self._sizes})
         return {r: got[self.abs(r)] for r in rels if self.abs(r) in got}
 
     def _transfer(self, items: list[dict], task, one) -> dict[str, str]:
@@ -530,9 +591,14 @@ class RemoteSide(Side):
             self.backend.push_file(w["src"], w["tmp"], on_bytes, cancelled, mtime=w["mtime"])
 
         res = self._transfer(work, task, one)
-        sent = [w for w in work if not res[w["rel"]]]
-        # Prüfsumme auf dem Server nachrechnen – erst dann an den Platz
-        sums = self.sha_abs([w["tmp"] for w in sent], task.cancelled)
+        res.update(self._place([w for w in work if not res[w["rel"]]], stamp, task))
+        return res
+
+    def _place(self, sent: list[dict], stamp: str, task=None) -> dict[str, str]:
+        """Prüfsumme der angekommenen Dateien auf dem Server nachrechnen – erst dann an den Platz schieben."""
+        res = {w["rel"]: "" for w in sent}
+        sums = self.sha_abs([w["tmp"] for w in sent], task.cancelled if task else lambda: False,
+                            {w["tmp"]: int(w.get("size") or 0) for w in sent})
         ok = []
         for w in sent:
             got = sums.get(w["tmp"])
@@ -554,7 +620,7 @@ class RemoteSide(Side):
                 tdir = posixpath.dirname(target)
                 keep = (f"{{ mkdir -p {q(posixpath.dirname(trash))} && vcin {q(posixpath.dirname(trash))} && "
                         f"mv -f -- {q(target)} {q(trash)}; }}"
-                        if stamp and not w["no_trash"] else f"rm -f -- {q(target)}")
+                        if stamp and not w.get("no_trash") else f"rm -f -- {q(target)}")
                 lines.append(
                     f"if mkdir -p {q(tdir)} && vcin {q(tdir)} && "
                     f"{{ [ ! -e {q(target)} ] && [ ! -L {q(target)} ] || {keep}; }} && "

@@ -7,13 +7,17 @@ from __future__ import annotations
 import getpass
 import logging
 import sys
+import time
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont, QKeySequence, QShortcut
-from PyQt6.QtWidgets import QComboBox, QGraphicsBlurEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QTabWidget, QVBoxLayout, QWidget
+from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl
+from PyQt6.QtGui import QDesktopServices, QFont, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QGraphicsBlurEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QTabWidget,
+    QVBoxLayout, QWidget,
+)
 
-from .. import APP_TITLE, HOMEPAGE, LICENSE_NAME, RELEASE, VERSION, deploy, keys, paths, remember, serverinfo
+from .. import APP_TITLE, HOMEPAGE, LICENSE_NAME, RELEASE, VERSION, deploy, keys, paths, remember, serverinfo, updates
 from ..backends import SshBackend
 from ..config import AppConfig, effective_key_path
 from ..privacy import Masker
@@ -24,9 +28,11 @@ from .docker_tab import DockerTab
 from .filemanager import FileManagerTab
 from .firewall_tab import FirewallTab
 from .log_tab import LogTab
+from .services_tab import ServicesTab
 from .sync_tab import SyncTab
 from .terminal import TerminalTab
 from .theme import GREEN, GREY, RED, YELLOW, button
+from .tray import Tray
 from .workers import TaskPool, error_text
 
 
@@ -45,7 +51,10 @@ class MainWindow(QMainWindow):
         self.masker = Masker()                 # Datenschutz-Modus (nur Anzeige)
         self._status_raw = ("⚪ Getrennt", GREY)
         self._mode_raw = ("", "", "")          # Text, Farbe, Tooltip
+        self._quitting = False
+        self._update: dict | None = None       # neuere Version auf GitHub
         self._build()
+        self.tray = Tray(self)
         self._shortcuts()
         self.alive = QTimer(self)
         self.alive.setInterval(5000)
@@ -55,9 +64,13 @@ class MainWindow(QMainWindow):
         self.stat_timer = QTimer(self)
         self.stat_timer.setInterval(5000)
         self.stat_timer.timeout.connect(self._poll_status)
+        self.update_timer = QTimer(self)
+        self.update_timer.setInterval(60 * 60 * 1000)          # stündlich nachsehen, ob ein Tag um ist
+        self.update_timer.timeout.connect(self.check_updates)
+        self.update_timer.start()
+        QTimer.singleShot(20000, self.check_updates)
         if not self.config.profiles:
             QTimer.singleShot(300, self._first_start)
-
     # ================================================================== Aufbau
     def _build(self):
         root = QWidget()
@@ -82,6 +95,10 @@ class MainWindow(QMainWindow):
         self.stat_lbl.setStyleSheet("margin-left: 10px;")
         hdr.addWidget(self.stat_lbl)
         hdr.addStretch()
+        self.update_btn = button("⬆ Neue Version", self._show_update, bg="#2e7d32", fg="#ffffff",
+                                 tip="Auf GitHub gibt es eine neuere Version")
+        self.update_btn.setVisible(False)
+        hdr.addWidget(self.update_btn)
         self.key_lbl = QLabel("")
         self.key_lbl.setStyleSheet(f"color: {YELLOW};")
         hdr.addWidget(self.key_lbl)
@@ -102,12 +119,14 @@ class MainWindow(QMainWindow):
         self.terminal = TerminalTab(self)
         self.log_tab = LogTab(self)
         self.sync_tab = SyncTab(self)
+        self.services = ServicesTab(self)
         self.tabs.addTab(self.files, "📁 Dateien")
         self.tabs.addTab(self.docker, "🐳 Docker")
         self.tabs.addTab(self.firewall, "🔥 Firewall")
         self.tabs.addTab(self.terminal, "💻 Terminal")
         self.tabs.addTab(self.log_tab, "📋 Protokoll")
         self.tabs.addTab(self.sync_tab, "🔁 Sync")
+        self.tabs.addTab(self.services, "⚙️ Dienste")
         self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs)
         self._update_key_label()
@@ -123,7 +142,7 @@ class MainWindow(QMainWindow):
         sc("Ctrl+,", self.open_settings)
         sc("Ctrl+PgDown", lambda: self.tabs.setCurrentIndex((self.tabs.currentIndex() + 1) % self.tabs.count()))
         sc("Ctrl+PgUp", lambda: self.tabs.setCurrentIndex((self.tabs.currentIndex() - 1) % self.tabs.count()))
-        for i in range(6):
+        for i in range(self.tabs.count()):
             sc(f"Ctrl+{i + 1}", lambda i=i: self._goto_tab(i))
         sc("Ctrl+P", lambda: (self.prof_combo.setFocus(), self.prof_combo.showPopup()))
         sc("Ctrl+Shift+P", self.privacy_btn.toggle)
@@ -145,7 +164,7 @@ class MainWindow(QMainWindow):
             ("Allgemein", ""),
             (f"{mod}+K / {mod}+Umschalt+K", "Verbinden / Trennen"),
             (f"{mod}+P", "Profil wählen"),
-            (f"{mod}+1 … 6", "Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync"),
+            (f"{mod}+1 … 7", "Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync, Dienste"),
             (f"{mod}+Bild↑ / Bild↓", "Vorheriger / nächster Reiter (auch aus dem Terminal)"),
             (f"{mod}+,", "Einstellungen"),
             (f"{mod}+Umschalt+P", "Datenschutz-Modus für Screenshots ein/aus"),
@@ -517,6 +536,7 @@ class MainWindow(QMainWindow):
             self._mode(f"🔸 {backend.label}", YELLOW, backend.reason)
         self.files.on_connected()
         self.docker.on_connected()
+        self.services.on_connected()
         self.sync_tab.on_connected()
         self.alive.start()
         self._stat_prev = None
@@ -529,14 +549,13 @@ class MainWindow(QMainWindow):
             self.firewall.refresh()
 
     def disconnect_node(self, quiet: bool = False):
-        if hasattr(self, "sync_tab"):
-            self.sync_tab.on_disconnected()       # laufenden Abgleich sauber abbrechen
         self.alive.stop()
         self.stat_timer.stop()
         self.stat_lbl.setText("")
         self.stat_lbl.setToolTip("")
         self.terminal.stop()
         conn, self.conn, self.backend = self.conn, None, None
+        self.sync_tab.on_disconnected()           # Abgleiche über diese Verbindung abbrechen (laufen gleich neu an)
         if conn is not None:
             conn.close()
             if not quiet:
@@ -547,6 +566,7 @@ class MainWindow(QMainWindow):
         self.files.on_disconnected()
         self.docker.on_disconnected()
         self.firewall.on_disconnected()
+        self.services.on_disconnected()
 
     # ================================================================== Server-Status
     def _poll_status(self):
@@ -743,7 +763,7 @@ class MainWindow(QMainWindow):
         self.tasks.run(b.exec, cmd, timeout=timeout, as_root=as_root, sudo_password=pw, quiet=not show,
                        on_ok=ok, on_fail=fail)
 
-    def open_live(self, title: str, cmd: str, as_root: bool = False, on_finished=None):
+    def open_live(self, title: str, cmd: str, as_root: bool = False, on_finished=None, as_user: bool = False):
         """Öffnet ein Live-Ausgabe-Fenster (z. B. docker logs -f)."""
         from .livelog import LiveLogWindow
         b = self.backend
@@ -756,7 +776,9 @@ class MainWindow(QMainWindow):
             pw = self.secret("sudo_password", f"sudo-Passwort für {prof.get('ssh_user')}@{prof.get('host')}:") or ""
             if not pw:
                 return
-        LiveLogWindow(self, title, cmd, as_root, pw, on_finished).show()
+        # as_user: ausdrücklich als SSH-Benutzer (der Daemon wäre root)
+        LiveLogWindow(self, title, cmd, as_root, pw, on_finished,
+                      backend=SshBackend(self.conn, "") if as_user else None).show()
 
     # ================================================================== Sonstiges
     def _tab_changed(self, _idx: int):
@@ -769,6 +791,8 @@ class MainWindow(QMainWindow):
             self.firewall.refresh()
         elif w is self.docker:
             self.docker.refresh(quiet=True)
+        elif w is self.services:
+            self.services.refresh()
 
     def _refresh_current(self):
         w = self.tabs.currentWidget()
@@ -776,9 +800,11 @@ class MainWindow(QMainWindow):
             self.files.refresh_local()
             self.files.refresh_remote()
         elif w is self.docker:
-            self.docker.refresh()
+            self.docker.refresh_all()
         elif w is self.firewall:
             self.firewall.refresh()
+        elif w is self.services:
+            self.services.refresh()
 
     def open_settings(self):
         from .settings import SettingsDialog
@@ -797,11 +823,131 @@ class MainWindow(QMainWindow):
             self.files.rebuild_sidebar()
             self._update_key_label()
             self.masker.set_terms(self.privacy_terms())
+            self.sync_tab.on_profiles_changed()
+            if self.config.data["check_updates"]:
+                self.check_updates()
+            else:
+                self.update_btn.setVisible(False)
+
+    # ================================================================== Meldungen, Hintergrund, Beenden
+    def is_open(self) -> bool:
+        return self.isVisible() and not self.isMinimized()
+
+    def notify(self, title: str, text: str, urgent: bool = False):
+        """Meldung am Symbol neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest."""
+        if self.config.data.get("notify", True) and not (self.is_open() and self.isActiveWindow()):
+            self.tray.message(self.masker.text(title), self.masker.text(text), urgent)
+
+    def show_window(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QTimer.singleShot(300, self.sync_tab.show_questions)
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.Type.WindowStateChange and hasattr(self, "sync_tab") and self.is_open():
+            QTimer.singleShot(300, self.sync_tab.show_questions)
+
+    def quit_app(self):
+        """Wirklich beenden (nicht nur das Fenster schließen)."""
+        self._quitting = True
+        self.close()
+
+    def _close_choice(self) -> str:
+        """Fenster schließen: tray (weiterlaufen) | quit | cancel"""
+        mode = self.config.data.get("close_action", "ask")
+        if self._quitting or not self.tray.available:
+            return "quit"
+        if mode != "ask":
+            return mode
+        if not any(not p["paused"] and p["trigger"] != "manual" for p in self.sync_tab.pairs()):
+            return "quit"                                    # nichts, was im Hintergrund zu tun wäre
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Fenster schließen")
+        box.setText("Soll der Commander im Hintergrund weiterlaufen, damit Sync und Sicherungen weitergehen?\n\n"
+                    "Er bleibt dann als Symbol neben der Uhr. Ändern kannst du das unter Einstellungen → Allgemein.")
+        stay = box.addButton("Im Hintergrund weiter", QMessageBox.ButtonRole.AcceptRole)
+        end = box.addButton("Beenden", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        keep = QCheckBox("Merken und nicht mehr fragen")
+        box.setCheckBox(keep)
+        box.exec()
+        choice = "tray" if box.clickedButton() is stay else "quit" if box.clickedButton() is end else "cancel"
+        if keep.isChecked() and choice != "cancel":
+            self.config.data["close_action"] = choice
+            self.config.save()
+        return choice
+
+    # ================================================================== Neue Version
+    def check_updates(self, manual: bool = False, parent=None):
+        """Höchstens einmal am Tag bei GitHub nachsehen. Es wird nie etwas heruntergeladen."""
+        data = self.config.data
+        if not manual and (not data["check_updates"] or time.time() - data["update_checked"] < updates.EVERY_S):
+            return
+        parent = parent or self
+
+        def ok(new):
+            self.config.data["update_checked"] = int(time.time())
+            self.config.save()
+            self._update = new
+            show = bool(new) and (manual or new["tag"] != self.config.data["update_skipped"])
+            self.update_btn.setVisible(show)
+            if show:
+                self.update_btn.setText(f"⬆ {new['tag']}")
+            if manual and new:
+                self._show_update(parent)
+            elif manual:
+                QMessageBox.information(parent, "Neue Version", f"Du hast die neueste Version ({VERSION} {RELEASE}).")
+            elif show:
+                self.log(f"Neue Version auf GitHub: {new['tag']}")
+
+        def fail(exc):
+            if manual:
+                QMessageBox.warning(parent, "Neue Version", f"GitHub ließ sich nicht fragen: {error_text(exc)}")
+
+        self.tasks.run(updates.check, on_ok=ok, on_fail=fail)
+
+    def _show_update(self, parent=None):
+        new = self._update
+        if not new:
+            return
+        box = QMessageBox(parent or self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Neue Version")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"Auf GitHub gibt es {new['name']}.\nDu hast {VERSION} {RELEASE}.")
+        go = box.addButton("Seite öffnen", QMessageBox.ButtonRole.AcceptRole)
+        skip = box.addButton("Diese Version überspringen", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Später", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is go:
+            QDesktopServices.openUrl(QUrl(new["url"]))
+        elif box.clickedButton() is skip:
+            self.config.data["update_skipped"] = new["tag"]
+            self.config.save()
+            self.update_btn.setVisible(False)
 
     def closeEvent(self, ev):
+        choice = self._close_choice()
+        if choice != "quit":
+            ev.ignore()
+            if choice == "tray":
+                self.hide()
+            return
+        self._quitting = True
+        self.sync_tab.shutdown()
+        self.tray.hide()
         self.terminal.stop()
         self.tasks.cancel_all()
         self.disconnect_node(quiet=True)
         self.tasks.wait_all(2000)
         self.vault.lock()
         ev.accept()
+        QApplication.quit()

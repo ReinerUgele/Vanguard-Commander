@@ -19,11 +19,12 @@ from .workers import error_text
 
 
 class LiveLogWindow(QDialog):
-    def __init__(self, main, title: str, cmd: str, as_root: bool, sudo_password: str, on_finished=None):
+    def __init__(self, main, title: str, cmd: str, as_root: bool, sudo_password: str, on_finished=None, backend=None):
         super().__init__(main)
         self.on_finished = on_finished
         self.main, self.cmd, self.as_root, self.sudo_password = main, cmd, as_root, sudo_password
-        self.backend = main.backend
+        self.backend = backend or main.backend
+        self.conn = main.conn
         self.task = None
         self.setWindowTitle(f"📡 {title}")
         self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
@@ -62,7 +63,7 @@ class LiveLogWindow(QDialog):
         self.status.setText(f"<span style='color:{color};'>{text}</span>")
 
     def start(self):
-        if self.backend is None or self.backend is not self.main.backend:
+        if self.backend is None or self.conn is not self.main.conn:
             self._set_status("Nicht verbunden", RED)
             return
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -137,5 +138,14 @@ class LiveLogWindow(QDialog):
             self.on_finished(rc)
 
     def closeEvent(self, ev):
+        # Bei Aktionen (Aktualisieren, Aufräumen …) würde Schließen mittendrin abbrechen – bei Protokollen egal
+        if self.task is not None and self.on_finished is not None:
+            from PyQt6.QtWidgets import QMessageBox
+            if QMessageBox.question(self, "Läuft noch", "Der Befehl läuft noch. Wirklich mittendrin abbrechen?") != \
+                    QMessageBox.StandardButton.Yes:
+                ev.ignore()
+                return
+            if self.on_finished is not None:
+                self.on_finished(None)
         self.stop()
         super().closeEvent(ev)

@@ -240,6 +240,25 @@ class UnsafeNamesTest(unittest.TestCase):
             side.abs("../y")
 
 
+@unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                 "braucht Linux/macOS und einen Benutzer ohne root")
+class UnreadableTest(unittest.TestCase):
+    def test_reported_by_both_cores(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "zu").mkdir()
+        (d / "zu" / "x.md").write_text("x")
+        (d / "auf.md").write_text("y")
+        (d / "zu").chmod(0)
+        try:
+            side = LocalSide(d)
+            self.assertEqual((list(side.list([])), side.unreadable), (["auf.md"], {"zu"}))
+            with python_core():
+                side = LocalSide(d)
+                self.assertEqual((list(side.list([])), side.unreadable), (["auf.md"], {"zu"}))
+        finally:
+            (d / "zu").chmod(0o755)
+
+
 class FallbackTest(unittest.TestCase):
     def test_python_core_is_complete(self):
         """Auch ohne Rust-Kern muss alles da sein (Rückfall)."""

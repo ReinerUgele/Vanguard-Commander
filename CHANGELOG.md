@@ -1,5 +1,59 @@
 # Changelog
 
+## 6.6.0 Beta 1
+
+### New: several servers at once
+- Every sync pair now keeps **its own connection** – it no longer matters which server is selected at the top. One run per server plus one backup can be active at the same time
+- Background connections never ask and never guess: passwords only come from the vault, unknown or changed host keys are never accepted, a rejected login is not repeated (no fail2ban lockout), a server that is switched off is looked for quietly
+- Questions (preview, conflicts, emergency brake) appear one after the other and only when the window is open
+
+### New: backups
+- **"🛟 Neue Sicherung …"** copies a folder from the PC **or from another server** (e.g. mini PC → NAS) and starts by itself as soon as the target is switched on
+- Never deletes at the target, keeps old versions (default: forever), SHA-256 is computed on both servers, interrupted runs continue. Source and target on the same server (second disk) are copied directly there
+
+### New: tray icon, notifications, autostart
+- The app can keep running next to the clock; notifications for new files, finished backups and anything that needs a decision (only while you are not working in the window)
+- Start with the computer (current user only), menu with "sync everything now" and "pause sync". A second start brings the running window to the front instead of syncing the same folders twice
+
+### New: tab "⚙️ Dienste" (systemd)
+- Services, timers and user services: state, memory, autostart, start/stop/restart, live journal, edit and reload unit files. Shows your own services first; warns before stopping SSH or the network
+
+### Docker tab reworked
+- **One list** with compose projects and their containers instead of two areas with 15 buttons: start, stop, restart, update, logs, shell, details, remove. "Status", the static "Logs" and "Image laden" are gone – the list, the live log and "Aktualisieren" do the same and more
+- New: shell inside a container, details (secrets masked), CPU/RAM per container, rebuild, edit and check compose files, clean-up with a choice (volumes are never touched)
+- State in plain words: "keeps restarting", failed health check, exit codes – these used to look like a healthy "Up"
+- **Fixed:** a project started under its own name (`docker compose -p …`) was created a **second time** by Up/Restart instead of being used; name, folder and env file are now kept
+- **Fixed:** the automatic refresh every 8 seconds dropped multi-selections and could switch the selected compose project – the next button then acted on the wrong one
+- **Fixed:** one image that cannot be pulled (built locally) no longer blocks the update of all others
+- **Fixed:** stopping `vanguard-node` cut the app's own connection; it is protected now. Clean-up no longer removes stopped containers without naming them
+- Servers without Docker show a clear hint instead of "command not found"
+
+### More
+- **Compare conflicting versions** side by side, line by line, in the conflict dialog
+- **Update hint:** looks at GitHub once a day and shows a button when there is a newer version. Nothing is downloaded; can be switched off
+- New settings page "Allgemein"
+- Fixed: renaming a profile left its sync pairs without a server
+- Fixed: settings saved while a sync was running could undo a pause set in the meantime
+- Closing the live window of a running action asks before aborting it
+- Hashing very large files on slow NAS devices no longer runs into a time limit
+
+## 6.5.0 Beta 2
+
+### Fixes: no missed changes, no false deletions
+- A file that changed on the source **while a sync was still running** was recorded with its new date but the old content – the new version was then never transferred. The state from before the transfer is recorded now. After the update, every file ever transferred is checked once by SHA-256, so changes missed by older versions are repaired
+- A folder that is **temporarily unreadable** (permissions, locked) is no longer taken for deleted: nothing is changed below it on either side until it can be read again, and the sync tab says so
+- If the folder of an existing pair is **gone** (drive not mounted, folder renamed), the sync stops with a message instead of creating an empty folder and emptying the other side. If a side is suddenly **empty**, the emergency brake asks – also for small pairs
+- A target file saved in the moment before it would be overwritten is left alone; the next run treats it as a conflict
+- Files that change during the transfer are no longer reported as errors; they follow with the next run
+
+### Faster
+- **Listing the server over plain SSH** takes one `find` call instead of several round trips per folder. A run without changes on 400 folders: 6.3 s → 0.1 s (1 ms network), 17 s → 0.2 s (4 ms). NAS devices without GNU find keep using SFTP. Downloading whole folders benefits as well
+- Each side is listed once per run instead of twice; the recycle bin is only measured when something changed (otherwise every 6 hours)
+- The state database no longer grows without limit: runs without changes are removed after 7 days, everything after 180 days
+
+### Internal
+- Rust core 0.2.0 (reports unreadable folders), daemon 5.2.2 – both are updated automatically
+
 ## 6.5.0 Beta 1
 
 ### New: sync core in Rust

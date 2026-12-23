@@ -2,10 +2,10 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.5.0 Beta 1
+# Vanguard Commander 6.6.0 Beta 1
 
-Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Docker und Compose, Firewall, Live-Logs,
-Server-Status, mehrere SSH-Terminals.
+Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Sicherungen, Docker und Compose, Dienste
+(systemd), Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
 Läuft als eigenständiges Programm unter **Windows, macOS und Linux**.
 
 ## Schnellstart (aus dem Quellcode)
@@ -176,12 +176,39 @@ einen beliebigen Ordner auf dem PC mit einem beliebigen Ordner auf einem Server 
   übernommen. Die Gruppen stehen in `vanguard_commander/sync/default_excludes.json` – ergänzbar ohne Code-Änderung,
   auch über eine eigene `sync_excludes.json` im Einstellungsordner.
 * Zwei Paare dürfen sich nicht überschneiden (gleicher Ordner oder Ober-/Unterordner, auf dem PC wie auf dem Server).
-* Ein Paar gleicht ab, solange der Commander mit dem Server des Paars verbunden ist.
+  Eine Sicherung darf denselben Quellordner benutzen wie ein Sync-Paar – sie liest ihn nur.
+* **Mehrere Server gleichzeitig:** Jedes Paar baut seine Verbindung selbst auf – egal, welcher Server oben gewählt ist.
+  Passwörter kommen dabei nur aus dem Tresor; unbekannte Server-Schlüssel werden im Hintergrund nie angenommen, und
+  eine abgelehnte Anmeldung wird nicht wiederholt. Ein ausgeschalteter Server wird leise weiter gesucht.
+* **Konflikte vergleichen:** Im Entscheidungs-Dialog zeigt „🔍 Vergleichen“ (oder Doppelklick) beide Fassungen einer
+  Textdatei Zeile für Zeile nebeneinander.
 * **Rust-Sync-Kern:** Was über Richtig oder Falsch eines Abgleichs entscheidet – Ausnahmen samt Erkennung nach Inhalt,
   Auflistung der PC-Seite, SHA-256 (parallel) und die Entscheidung je Datei mit allen Schutzregeln – läuft in Rust
   (`rust/vanguard_sync_core`). Python bewegt nur die Daten (SSH, Daemon, Papierkorb, Protokoll). Fehlt der Rust-Kern,
   springt dieselbe Logik in Python ein; Vergleichstests stellen sicher, dass beide in jedem Fall dasselbe liefern.
   Welcher Kern arbeitet, steht oben im Sync-Reiter. `VANGUARD_SYNC_CORE=python` erzwingt die Python-Fassung.
+
+## Sicherungen (z. B. auf eine NAS)
+
+**🛟 Neue Sicherung …** im Sync-Reiter sichert einen Ordner **vom PC oder von einem Server** auf einen anderen Server –
+etwa das Archiv vom Mini PC auf die NAS.
+
+* **Startet von selbst**, sobald das Ziel eingeschaltet ist (höchstens alle 6/12 Stunden, täglich oder wöchentlich).
+  Der Commander muss dafür laufen, das Symbol neben der Uhr reicht.
+* **Löscht nie:** An der Quelle Gelöschtes bleibt am Ziel. Von geänderten Dateien bleibt die alte Fassung erhalten
+  (Voreinstellung: für immer) – zu finden über „🗑️ Papierkorb“.
+* **Geprüft:** SHA-256 auf dem Quell- und auf dem Ziel-Server. Bricht es ab, geht es beim nächsten Mal weiter.
+* Von Server zu Server laufen die Daten paketweise über den PC (etwa 1 GB Zwischenlager, eine größere Einzeldatei
+  braucht ihren Platz). Liegen Quelle und Ziel auf demselben Server (zweite Platte), wird direkt dort kopiert.
+* Datenbank-Dateien, Caches und Geheimnisse bleiben in der Voreinstellung draußen – abwählbar.
+
+## Im Hintergrund laufen
+
+Das Symbol neben der Uhr zeigt, ob alles in Ordnung ist, und meldet neue Dateien, fertige Sicherungen und alles, was
+eine Entscheidung braucht. Beim Schließen des Fensters kann der Commander dort weiterlaufen; **Beenden** steht im Menü
+des Symbols. **⚙️ Einstellungen → Allgemein:** mit dem Rechner starten, Meldungen, Verhalten beim Schließen und der
+tägliche Blick auf GitHub nach einer neuen Version (es wird nie etwas heruntergeladen, abschaltbar).
+Der Commander läuft nur einmal – ein zweiter Start holt das offene Fenster nach vorn.
 
 ## NAS-Geräte
 
@@ -199,17 +226,31 @@ Kopieren und Verschieben innerhalb der NAS erledigt die NAS selbst – viel schn
 
 ## Docker und Compose
 
-* **Container:** Starten, Stoppen, Neustarten, Logs, **📡 Live-Logs** (auch per Doppelklick), Image neu laden, Entfernen, Aufräumen.
-* **🧩 Compose:** Beim Verbinden und mit „🔍 Suchen“ werden Compose-Dateien auf drei Wegen gefunden:
-  laufende Projekte (`docker compose ls`), die Merkmale aller Container und eine Dateisuche nach
-  `docker-compose.yml`, `docker-compose.yaml`, `compose.yml` und `compose.yaml` in den **Suchordnern des Profils**
-  (Standard `/opt, /srv, /home, /root`, bis 5 Ebenen, ohne `node_modules`/`.git`). Suchordner und feste Dateien
-  lassen sich in **⚙️ Einstellungen → Profil → Docker Compose** einstellen, „➕ Datei …“ im Docker-Reiter ergänzt ebenfalls.
-  Die Container-Liste zeigt in der Spalte „Compose“, zu welchem Projekt ein Container gehört. Ein Klick auf den
-  Container wählt sein Projekt oben aus. Aktionen: **Pull & Up** (neue Images laden, geänderte Container neu
-  erstellen), Up, Restart, Down, Status, Logs, Logs live. Pull & Up, Up, Restart und Down zeigen ihren Fortschritt
-  im Live-Fenster. Pull & Up, Restart und Down fragen vorher nach.
-  Funktioniert mit `docker compose` (v2) und dem alten `docker-compose`.
+Eine Liste zeigt alle **Compose-Projekte mit ihren Containern**, dazu einzelne Container. Zeile markieren, Knopf drücken:
+Beim Projekt gilt er für alle Container, beim Container nur für ihn.
+
+* **Starten, Stoppen, Neustarten, Entfernen** – für Projekte (`compose up -d`, `stop`, `restart`, `down`) und Container.
+* **Aktualisieren** lädt neue Images und erstellt geänderte Container neu. Lässt sich ein Image nicht laden (etwa ein
+  selbst gebautes), werden die übrigen trotzdem aktualisiert.
+* **📡 Logs** (die letzten 200 Zeilen und live weiter, auch per Doppelklick), **💻 Shell** im Container, **ℹ️ Details**
+  (Rückgabewert, Neustarts, Netzwerke, Ordner, Variablen – Passwörter verdeckt).
+* **Zustand** in Klartext: „startet ständig neu“, „meldet Fehler“ (Healthcheck), „mit Fehler 3 beendet“; CPU und RAM
+  je Container.
+* **🧹 Aufräumen …** zeigt den belegten Platz und entfernt nur, was du auswählst. Volumes werden nie angefasst.
+* **Rechtsklick auf ein Projekt:** neu bauen, Compose-Datei bearbeiten oder prüfen.
+* Laufende Projekte behalten Namen, Ordner und `.env`-Datei, mit denen sie gestartet wurden. Noch nicht gestartete
+  findet der Commander in den **Suchordnern des Profils** (Standard `/opt, /srv, /home, /root`, bis 5 Ebenen);
+  „➕ Compose-Datei …“ ergänzt eine von Hand.
+* Der eigene Daemon (`vanguard-node`) ist gegen versehentliches Stoppen geschützt.
+
+Funktioniert mit `docker compose` (v2) und dem alten `docker-compose`.
+
+## Dienste (systemd)
+
+Für alles, was **ohne Docker** im Hintergrund läuft: Zustand, RAM, Autostart; starten, stoppen, neu starten,
+**📡 Protokoll** live (`journalctl`), Dienst-Datei bearbeiten und einlesen. Voreingestellt sind die selbst eingerichteten
+Dienste (`/etc/systemd/system`), umschaltbar auf laufende, fehlerhafte oder alle, auf Zeitpläne (Timer) und auf die
+Dienste des eigenen Benutzers (`systemctl --user`). Vor dem Stoppen von SSH oder Netzwerk warnt der Commander.
 
 ## Live-Logs
 
@@ -228,7 +269,7 @@ Grün heißt in Ordnung, gelb bedeutet ab 75 %, rot ab 90 %. Die Abfrage nur lie
 |---|---|
 | Strg+K / Strg+Umschalt+K | Verbinden / Trennen |
 | Strg+P | Profil wählen |
-| Strg+1 … 5, Strg+Bild↑/↓ | Reiter wechseln (auch aus dem Terminal heraus) |
+| Strg+1 … 7, Strg+Bild↑/↓ | Reiter wechseln (auch aus dem Terminal heraus) |
 | Strg+, | Einstellungen |
 | Strg+Umschalt+P | Datenschutz-Modus 🕶️ ein/aus |
 | F5 | Aktualisieren |
@@ -307,7 +348,7 @@ Umschalt+Bild↑/↓ oder das Mausrad blättern zurück.
 python -m unittest discover -s tests -v
 ```
 
-Rund 210 Tests, u. a.: Vergleich Rust-Kern ↔ Python (über 200 000 Musterprüfungen, 1 500 zufällige
+Rund 250 Tests, u. a.: Vergleich Rust-Kern ↔ Python (über 200 000 Musterprüfungen, 1 500 zufällige
 Abgleich-Situationen mit allen Einstellungen, echte Ordnerlisten mit Verknüpfungen und Datenbank-Arbeitsdateien), Daemon-Protokoll Ende-zu-Ende (Signaturen, Replay, Manipulation, Upload und Download mit
 Prüfsumme, Rechte, Symlinks, Löschsperren, Live-Ausgabe mit Abbruch), Fortsetzen abgebrochener Übertragungen und
 Neuverbinden, Verschieben, Suche, Ordner-Sync (jeder Fall dreimal: PC ↔ PC, PC ↔ Server mit Daemon, PC ↔ Server
@@ -323,8 +364,8 @@ weil diese Seite nur auf Linux läuft.
 * Läuft auf dem Server noch der alte `vanguard_daemon` (v4, Port 50005), stört das nicht, weil v6 Port 50105 nutzt.
   Der alte Dienst kann bei Gelegenheit abgeschaltet werden (`sudo systemctl disable --now vanguard_daemon`).
 * Programme mit Mausbedienung im Terminal (z. B. `mc` mit Maus) werden nur über die Tastatur bedient.
-* Ordner-Sync: Ein Paar gleicht nur ab, solange der Commander läuft und mit dem Server des Paars verbunden ist
-  (Hintergrunddienst ist geplant). Von der `.gitignore` gilt nur die im obersten Ordner, Ausnahmen mit `!` werden
+* Ordner-Sync und Sicherungen laufen, solange der Commander läuft (auch nur als Symbol neben der Uhr).
+  Von der `.gitignore` gilt nur die im obersten Ordner, Ausnahmen mit `!` werden
   nicht unterstützt (solche Dateien bleiben ausgeschlossen).
 
 ## Aufbau
@@ -347,8 +388,10 @@ vanguard_commander/
                               sides.py (PC- und Server-Seite, Papierkorb), state.py (SQLite je Paar),
                               excludes.py + default_excludes.json (Ausnahme-Gruppen),
                               core.py (Rust-Kern oder Python-Rückfall), decide_py.py (Entscheidung in Python)
+                              relay.py (Sicherung von Server zu Server)
+  autostart.py  updates.py    Mit dem Rechner starten, Hinweis auf neue Versionen
   presets.py                  Vorlagen für eigene Buttons
-  serverinfo.py               Server-Status, Compose-Befehle und -Suche (ohne Qt, testbar)
+  serverinfo.py               Server-Status, Docker-, Compose- und systemd-Befehle samt Auswertung (ohne Qt, testbar)
   termfilter.py               Rahmen-/Linienzeichen fürs Terminal
   deploy.py                   Daemon automatisch per Docker bereitstellen
   server/vanguard_node_daemon.py   Server-Skript (nur Standardbibliothek)

@@ -12,10 +12,10 @@ import os
 import posixpath
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEventLoop, Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget,
 )
@@ -31,7 +31,8 @@ from .theme import GREEN, GREY, RED, YELLOW, button, fmt_bytes
 DIRECTIONS = [("both", "⇄ Beidseitig"), ("up", "→ Nur hochladen (PC → Server)"),
               ("down", "← Nur herunterladen (Server → PC)")]
 TRIGGERS = [("interval", "Alle X Minuten"), ("change", "Bei Änderung (Server alle 5 min)"), ("manual", "Nur von Hand")]
-TRASH = [(0, "aus – Überschriebenes und Gelöschtes ist sofort weg"), (1, "1 Tag"), (7, "7 Tage"), (30, "30 Tage")]
+TRASH = [(0, "aus – Überschriebenes und Gelöschtes ist sofort weg"), (1, "1 Tag"), (7, "7 Tage"), (30, "30 Tage"),
+         (90, "90 Tage"), (365, "1 Jahr")]
 CONFLICTS = [("copy", "Konfliktkopie behalten (nichts geht verloren)"),
              ("source", "Quelle gewinnt – Ziel wird zum genauen Abbild, keine Kopien")]
 CONFLICTS_BOTH = [("ask", "Fragen – mit Hinweis, welche Fassung neuer ist"),
@@ -55,6 +56,36 @@ def tree_pattern(rel: str, is_dir: bool) -> str:
 
 
 # ============================================================================ Ordnerwahl auf dem Server
+def wait_for_backend(parent, links, profile: str, seconds: float = 25):
+    """Verbindung zu ``profile`` holen – wenn nötig jetzt aufbauen und kurz warten. None: ging nicht (mit Hinweis)."""
+    backend = links.backend(profile)
+    if backend is not None:
+        return backend
+    links.want(profile, now=True)
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def changed(name):
+        if name == profile and links._link(profile).state != "verbindet":
+            loop.quit()
+
+    links.changed.connect(changed)
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        if links._link(profile).state == "verbindet":
+            timer.start(int(seconds * 1000))
+            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+    finally:
+        QApplication.restoreOverrideCursor()
+        links.changed.disconnect(changed)
+    backend = links.backend(profile)
+    if backend is None:
+        QMessageBox.information(parent, "Server", links.status(profile)[0] + "\n\nDu kannst den Pfad auch eintippen.")
+    return backend
+
+
 class RemoteFolderDialog(QDialog):
     def __init__(self, parent, backend, start: str):
         super().__init__(parent)
@@ -206,7 +237,7 @@ class SyncPairDialog(QDialog):
         self.f_remote.setPlaceholderText("/pfad/auf/dem/server")
         row.addWidget(self.f_remote)
         row.addWidget(button("Durchsuchen …", self.pick_remote, bg="#2c313a",
-                             tip="Geht, wenn der Commander mit diesem Profil verbunden ist"))
+                             tip="Ordner auf dem Server auswählen (die Verbindung baut der Commander selbst auf)"))
         form.addRow("📂 Ordner auf dem Server:", row)
 
         self.f_init = QComboBox()
@@ -490,11 +521,12 @@ class SyncPairDialog(QDialog):
         backend = None
         if side == "r":
             prof = self.f_profile.currentText()
-            if self.main.backend is None or prof != self.main.current_profile_name():
+            backend = self.tab.links.backend(prof)
+            if backend is None:
                 self.tree.clear()
-                self.tree_info.setText(f"Zum Anzeigen des Server-Ordners bitte mit „{prof}“ verbinden.")
+                self.tab.links.want(prof, now=True)
+                self.tree_info.setText(f"{self.tab.links.status(prof)[0]} – danach „🔄 Neu einlesen“.")
                 return
-            backend = self.main.backend
         self.tree.clear()
         self.tree_info.setStyleSheet(f"color: {GREY};")
         self.tree_info.setText("Lese den Ordner ein (Größen und Dateizahlen) …")
@@ -669,11 +701,10 @@ class SyncPairDialog(QDialog):
 
     def pick_remote(self):
         prof = self.f_profile.currentText()
-        if self.main.backend is None or prof != self.main.current_profile_name():
-            QMessageBox.information(self, "Server", f"Zum Durchsuchen bitte zuerst mit „{prof}“ verbinden – "
-                                    "oder den Pfad eintippen.")
+        backend = wait_for_backend(self, self.tab.links, prof)
+        if backend is None:
             return
-        dlg = RemoteFolderDialog(self, self.main.backend, self.f_remote.text() or (self.main.conn.home or "/"))
+        dlg = RemoteFolderDialog(self, backend, self.f_remote.text() or (backend.conn.home or "/"))
         if dlg.exec():
             self.f_remote.setText(dlg.selected())
 
@@ -751,6 +782,12 @@ def _when(ts: float) -> str:
     return _t.strftime("%d.%m.%Y %H:%M:%S", _t.localtime(ts)) if ts else "?"
 
 
+def newer_side(it: dict) -> str:
+    """Neuere Fassung: remote | local | '' (gleich alt – der Server liefert nur ganze Sekunden)"""
+    left, right = int(it["l_mtime"]), int(it["r_mtime"])
+    return "remote" if right > left else "local" if left > right else ""
+
+
 class ConflictDecisionDialog(QDialog):
     """Dieselbe Datei auf beiden Seiten verschieden geändert: welche Fassung bleibt?
     Die neuere ist markiert und vorausgewählt. Die andere kommt in den Sync-Papierkorb ihrer Seite und lässt sich
@@ -779,7 +816,7 @@ class ConflictDecisionDialog(QDialog):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.combos = []
         for it in items:
-            newer = "remote" if it["r_mtime"] > it["l_mtime"] else "local" if it["l_mtime"] > it["r_mtime"] else ""
+            newer = newer_side(it)
             row = QTreeWidgetItem([it["rel"],
                                    ("★ " if newer == "local" else "") + f"{fmt_bytes(it['l_size'])} · {_when(it['l_mtime'])}",
                                    ("★ " if newer == "remote" else "") + f"{fmt_bytes(it['r_size'])} · {_when(it['r_mtime'])}",
@@ -797,8 +834,18 @@ class ConflictDecisionDialog(QDialog):
             self.table.setItemWidget(row, 3, combo)
             self.combos.append(combo)
             self._hint(row, combo, newer)
+        self.pair, self.links = pair, getattr(parent, "links", None)
+        self.table.setToolTip("Doppelklick auf eine Datei: beide Fassungen vergleichen")
+        self.table.itemDoubleClicked.connect(lambda it, _c: self.compare(self.table.indexOfTopLevelItem(it)))
         v.addWidget(self.table)
         row = QHBoxLayout()
+        self.b_diff = button("🔍 Vergleichen …", lambda: self.compare(self.table.indexOfTopLevelItem(
+            self.table.currentItem()) if self.table.currentItem() else 0), tip="Zeigt Zeile für Zeile, was in den beiden "
+            "Fassungen der markierten Datei verschieden ist (Doppelklick)")
+        self.b_diff.setAutoDefault(False)
+        self.b_diff.setEnabled(self.links is not None and bool(items))
+        row.addWidget(self.b_diff)
+        row.addSpacing(20)
         row.addWidget(QLabel("Alle:"))
         for label, key in (("★ jeweils die neuere", "newer"), ("🐧 Server", "remote"), ("💻 PC", "local"),
                            ("beide behalten", "copy")):
@@ -818,9 +865,15 @@ class ConflictDecisionDialog(QDialog):
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
 
+    def compare(self, i: int):
+        if self.links is None or not 0 <= i < len(self.items):
+            return
+        from .diff_dialog import compare_versions
+        compare_versions(self, self.links, self.pair, self.items[i], self.combos[i])
+
     def _newer(self, i: int) -> str:
         it = self.items[i]
-        return "remote" if it["r_mtime"] > it["l_mtime"] else "local" if it["l_mtime"] > it["r_mtime"] else ""
+        return newer_side(it)
 
     def _hint(self, row, combo, newer):
         key = combo.currentData()

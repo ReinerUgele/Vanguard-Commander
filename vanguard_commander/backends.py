@@ -199,6 +199,11 @@ class DaemonBackend:
         p = self._call("SCAN", {"path": path}, wait=300)
         return p["files"], p["dirs"]
 
+    def scan_tree(self, path: str) -> tuple[list[dict], list[str]]:
+        """Für den Sync: (Dateien, nicht lesbare Pfade)."""
+        p = self._call("SCAN", {"path": path}, wait=300)
+        return p["files"], list(p.get("unreadable") or [])
+
     def mkdir(self, path: str) -> None:
         self._call("MKDIR", {"path": path})
 
@@ -564,15 +569,80 @@ class SshBackend:
         finally:
             sftp.close()
 
+    # Alles auf einmal auflisten: SFTP braucht je Ordner mehrere Wege durchs Netz (Hunderte Ordner = viele
+    # Sekunden), ein einziger find-Aufruf erledigt das auf dem Server. \0 trennt, damit jeder Name geht.
+    _FIND = ("LC_ALL=C; export LC_ALL; p={p}; if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then "
+             "find -H \"$p\" \\( -type f -o -type d \\) -printf '%y %s %T@ %p\\0' 2>/dev/null; else exit 97; fi")
+
+    def _find_scan(self, path: str) -> tuple[list[dict], list[str]] | None:
+        """(Dateien, Ordner) über einen find-Aufruf – oder None, wenn das nicht vollständig klappt (kein GNU find
+        wie auf manchen NAS, unlesbare Ordner, seltsame Namen): dann übernimmt der SFTP-Weg."""
+        run = getattr(self.conn, "exec", None)
+        if run is None:
+            return None
+        try:
+            rc, out, _err = run(self._FIND.replace("{p}", shlex.quote(path)), timeout=300)
+        except Exception:  # noqa: BLE001
+            return None
+        if rc != 0 or not out.endswith("\0") or "\ufffd" in out:
+            return None
+        base = posixpath.basename(path.rstrip("/")) or "root"
+        prefix = path.rstrip("/") + "/"
+        files, dirs = [], [base]
+        for rec in out[:-1].split("\0"):
+            parts = rec.split(" ", 3)
+            if len(parts) != 4 or not parts[1].isdigit():
+                return None
+            kind, size, mtime, full = parts
+            if full.rstrip("/") == path.rstrip("/"):
+                continue
+            if not full.startswith(prefix):
+                return None
+            rel = f"{base}/{full[len(prefix):]}"
+            if kind == "d":
+                dirs.append(rel)
+            else:                                     # ganze Sekunden abgerundet – genau wie SFTP
+                sec = mtime.split(".", 1)
+                t = int(sec[0] or 0) - (1 if mtime.startswith("-") and len(sec) > 1 and sec[1].strip("0") else 0)
+                files.append({"full": full, "rel": rel, "size": int(size), "mtime": t})
+        return files, dirs
+
     def scan(self, path: str) -> tuple[list[dict], list[str]]:
+        got = self._find_scan(path)
+        if got is not None:
+            return got
+        files, dirs, _bad = self._sftp_scan(path, strict=True)
+        return files, dirs
+
+    def scan_tree(self, path: str) -> tuple[list[dict], list[str]]:
+        """Für den Sync: (Dateien, nicht lesbare Pfade)."""
+        got = self._find_scan(path)
+        if got is not None:
+            return got[0], []
+        files, _dirs, bad = self._sftp_scan(path, strict=False)
+        return files, bad
+
+    def _sftp_scan(self, path: str, strict: bool) -> tuple[list[dict], list[str], list[str]]:
         sftp = self.conn.open_sftp()
+        bad: list[str] = []
         try:
             base = posixpath.basename(path.rstrip("/")) or "root"
             files, dirs = [], [base]
             stack = [(path, base)]
             while stack:
                 cur, rel = stack.pop()
-                for a in sftp.listdir_attr(cur):
+                try:
+                    entries = sftp.listdir_attr(cur)
+                except FileNotFoundError:
+                    if strict or cur == path:
+                        raise
+                    continue                          # gerade gelöscht
+                except PermissionError:
+                    if strict or cur == path:
+                        raise
+                    bad.append(cur)
+                    continue
+                for a in entries:
                     mode = a.st_mode or 0
                     full, r = posixpath.join(cur, a.filename), f"{rel}/{a.filename}"
                     if stat.S_ISDIR(mode):
@@ -580,7 +650,7 @@ class SshBackend:
                         stack.append((full, r))
                     elif stat.S_ISREG(mode):
                         files.append({"full": full, "rel": r, "size": a.st_size or 0, "mtime": int(a.st_mtime or 0)})
-            return files, dirs
+            return files, dirs, bad
         finally:
             sftp.close()
 

@@ -236,24 +236,141 @@ class Base:
         self.touch(self.Rdir / "fluechtig.txt", b"kurz da")
         self.touch(self.Rdir / "bleibt.txt", b"b")
         eng = self.engine()
-        real = eng.remote.list
-        calls = []
-
-        def listing(ex):
-            calls.append(1)
-            out = real(ex)
-            if len(calls) == 2:                     # Liste nach dem Lauf: Datei ist auf dem Server weg
-                (self.Rdir / "fluechtig.txt").unlink()
-                out = real(ex)
-            return out
-
-        eng.remote.list = listing
+        self.after_receive(eng.local, lambda: (self.Rdir / "fluechtig.txt").unlink())
         eng.run(Task())
         self.assertTrue((self.L / "fluechtig.txt").exists())
         res = self.run_sync()
         self.assertEqual(res["hochladen"], 0, "darf nicht zurück auf den Server")
         self.assertEqual(res["papierkorb_lokal"], 1)
         self.assertFalse((self.L / "fluechtig.txt").exists())
+
+    @staticmethod
+    def after_receive(side, action):
+        """``action`` genau dann ausführen, wenn ``side`` die Dateien gerade geschrieben hat."""
+        real = side.receive
+
+        def receive(*a, **kw):
+            res = real(*a, **kw)
+            action()
+            return res
+        side.receive = receive
+
+    def test_change_right_after_download_is_not_missed(self):
+        """Server-Datei ändert sich, während der Lauf noch arbeitet → der nächste Lauf muss die neue Fassung holen
+        (bis 6.5.0 Beta 1 blieb der PC für immer auf der alten)."""
+        self.touch(self.Rdir / "report.md", b"Fassung 1")
+        eng = self.engine()
+        self.after_receive(eng.local, lambda: self.touch(self.Rdir / "report.md", b"Fassung 2, laenger", time.time() + 5))
+        self.assertEqual(eng.run(Task())["status"], "synchron")
+        self.assertEqual((self.L / "report.md").read_bytes(), b"Fassung 1")
+        self.assertEqual(self.run_sync()["herunterladen"], 1)
+        self.assertEqual((self.L / "report.md").read_bytes(), b"Fassung 2, laenger")
+
+    def test_change_right_after_upload_is_not_missed(self):
+        self.touch(self.L / "auftrag.md", b"Fassung 1")
+        eng = self.engine()
+        self.after_receive(eng.remote, lambda: self.touch(self.L / "auftrag.md", b"Fassung 2, laenger", time.time() + 5))
+        eng.run(Task())
+        self.assertEqual(self.run_sync()["hochladen"], 1)
+        self.assertEqual((self.Rdir / "auftrag.md").read_bytes(), b"Fassung 2, laenger")
+
+    def test_missed_change_of_older_version_is_repaired_once(self):
+        """Stand aus einer älteren Fassung: neue Zeit und Größe des Servers, aber alte Prüfsumme."""
+        self.touch(self.Rdir / "report.md", b"alt")
+        self.run_sync()
+        self.touch(self.Rdir / "report.md", b"neu und laenger", time.time() + 50)
+        b = self.db.base()["report.md"]
+        st = (self.Rdir / "report.md").stat()
+        b.r_size, b.r_mtime = st.st_size, float(int(st.st_mtime))
+        self.db.set_base([b])
+        self.assertEqual(self.run_sync()["herunterladen"], 0, "so sah der Fehler aus: unbemerkt")
+        self.db.put("source_stat_ok", "")
+        self.assertEqual(self.run_sync()["herunterladen"], 1)
+        self.assertEqual((self.L / "report.md").read_bytes(), b"neu und laenger")
+        self.assertEqual(self.db.get("source_stat_ok"), "1")
+
+    def test_target_edited_during_run_is_not_overwritten(self):
+        """Jemand speichert die PC-Datei zwischen Auflisten und Überschreiben → nicht überschreiben, dann Konflikt."""
+        self.touch(self.L / "a.md", b"v1")
+        self.run_sync()
+        self.touch(self.Rdir / "a.md", b"vom server", time.time() + 10)
+        eng = self.engine()
+        plan = eng.plan(Task())
+        self.touch(self.L / "a.md", b"gerade gespeichert", time.time() + 20)
+        res = eng.run(Task(), plan=plan)
+        self.assertEqual(res["später"], 1)
+        self.assertEqual((self.L / "a.md").read_bytes(), b"gerade gespeichert")
+        self.assertEqual(self.run_sync()["konflikte"], 1)
+
+    def test_missing_pc_folder_changes_nothing(self):
+        """PC-Ordner umbenannt oder Laufwerk weg: kein leerer Ordner, keine Löschungen – auch bei kleinen Paaren."""
+        for i in range(4):
+            self.touch(self.L / f"{i}.md", b"x")
+        self.run_sync()
+        self.L.rename(self.tmp / "umbenannt")
+        with self.assertRaises(RuntimeError) as cm:
+            self.run_sync()
+        self.assertIn("nicht da", str(cm.exception))
+        self.assertFalse(self.L.exists(), "keinen leeren Ordner anlegen")
+        self.assertEqual(len(tree(self.Rdir)), 4)
+
+    def test_missing_server_folder_changes_nothing(self):
+        for i in range(4):
+            self.touch(self.L / f"{i}.md", b"x")
+        self.run_sync()
+        self.Rdir.rename(self.tmp / "ausgehaengt")
+        with self.assertRaises(RuntimeError) as cm:
+            self.run_sync()
+        self.assertIn("auf dem Server ist nicht da", str(cm.exception))
+        self.assertFalse(self.Rdir.exists())
+        self.assertEqual(len(tree(self.L)), 4)
+
+    def test_empty_side_asks_even_for_small_pairs(self):
+        """Nicht eingebundenes Laufwerk: Der Einhängepunkt ist da, aber leer."""
+        for i in range(4):
+            self.touch(self.L / f"{i}.md", b"x")
+        self.run_sync()
+        for f in self.Rdir.glob("*.md"):
+            f.unlink()
+        res = self.run_sync()
+        self.assertEqual(res["status"], "notbremse")
+        self.assertIn("leer", res["notbremse"])
+        self.assertEqual(len(tree(self.L)), 4)
+
+    def test_unreadable_folder_is_not_a_deletion(self):
+        """Ein nicht lesbarer Ordner (Rechte, gesperrt) fehlt in der Liste – gelöscht ist deshalb nichts."""
+        for i in range(30):
+            self.touch(self.L / f"{i}.md", b"x")
+        self.touch(self.L / "wichtig" / "a.md", b"a")
+        self.touch(self.L / "wichtig" / "b.md", b"b")
+        self.run_sync()
+        self.touch(self.Rdir / "wichtig" / "a.md", b"neu auf dem server", time.time() + 10)
+        eng = self.engine()
+        real = eng.local.list
+
+        def listing(rules):
+            out = real(rules)
+            eng.local.unreadable = {"wichtig"}
+            return {k: v for k, v in out.items() if not k.startswith("wichtig/")}
+        eng.local.list = listing
+        res = eng.run(Task())
+        self.assertEqual((res["status"], res["nicht_lesbar"], res["papierkorb_server"]), ("synchron", 1, 0))
+        self.assertEqual((self.Rdir / "wichtig" / "b.md").read_bytes(), b"b")
+        self.assertEqual((self.L / "wichtig" / "a.md").read_bytes(), b"a", "bis dahin bleibt alles, wie es ist")
+        res = self.run_sync()                          # wieder lesbar: normal weiter
+        self.assertEqual(res["herunterladen"], 1)
+        self.assertSame()
+
+    def test_idle_run_lists_each_side_once(self):
+        self.touch(self.L / "a.md", b"a")
+        self.run_sync()
+        eng = self.engine()
+        n = {"l": 0, "r": 0}
+        for key, side in (("l", eng.local), ("r", eng.remote)):
+            real = side.list
+            side.list = lambda rules, real=real, key=key: (n.__setitem__(key, n[key] + 1), real(rules))[1]
+        eng.run(Task())
+        self.assertEqual(n, {"l": 1, "r": 1})
 
     def test_initial_server_is_original(self):
         """Erster Abgleich: Server ist das Original → PC wird angeglichen, danach normal beidseitig."""
@@ -655,13 +772,17 @@ class LocalLocalTest(Base, unittest.TestCase):
     def test_tampered_source_detected(self):
         """Datei ändert sich zwischen Prüfsumme und Kopie → darf nicht als „synchron“ gelten."""
         self.touch(self.L / "a.md", b"original")
+        self.touch(self.L / "b.md", b"original")
         eng = self.engine()
         plan = eng.plan(Task())
-        (self.L / "a.md").write_bytes(b"verfaelscht")
+        (self.L / "a.md").write_bytes(b"verfaelscht")          # normale Änderung: kommt beim nächsten Mal dran
+        st = (self.L / "b.md").stat()
+        (self.L / "b.md").write_bytes(b"ORIGINAL")             # gleiche Größe und Zeit, anderer Inhalt: echter Fehler
+        os.utime(self.L / "b.md", ns=(st.st_atime_ns, st.st_mtime_ns))
         res = eng.run(Task(), plan=plan)
-        self.assertIn("a.md", res["errors"])
-        self.assertIn("Prüfsumme", res["errors"]["a.md"])
-        self.assertFalse((self.Rdir / "a.md").exists(), "falsche Datei darf nicht am Zielort liegen")
+        self.assertEqual(res["später"], 1)
+        self.assertIn("Prüfsumme", res["errors"]["b.md"])
+        self.assertEqual(tree(self.Rdir), {}, "falsche Datei darf nicht am Zielort liegen")
         res = self.run_sync()                          # nächster Lauf holt es sauber nach
         self.assertSame()
 
@@ -718,7 +839,7 @@ class LocalServerTest(Base, unittest.TestCase):
         self.touch(self.L / "a.md", b"echt")
         eng = self.engine()
         real = eng.remote.sha_abs
-        eng.remote.sha_abs = lambda paths, cancelled=lambda: False: {p: "0" * 64 for p in real(paths)}
+        eng.remote.sha_abs = lambda paths, cancelled=lambda: False, sizes=None: {p: "0" * 64 for p in real(paths)}
         res = eng.run(Task())
         self.assertIn("a.md", res["errors"])
         self.assertFalse((self.Rdir / "a.md").exists())
@@ -802,6 +923,37 @@ class LocalSshTest(Base, unittest.TestCase):
         if not hasattr(self, "_conn"):
             self._conn = Conn()
         return RemoteSide(SshBackend(self._conn), str(self.Rdir), "regin")
+
+    def test_find_and_sftp_list_the_same(self):
+        """Der schnelle Weg (ein find-Aufruf) muss genau dasselbe liefern wie SFTP Ordner für Ordner."""
+        names = ["a.md", "mit leer zeichen.txt", "ümläut/ß.md", "tief/er/noch/x", "'quote\"$HOME`id`.md", "-rf",
+                 "zeile\numbruch.txt", ".versteckt/y"]
+        for n in names:
+            self.touch(self.Rdir / n, b"x" * len(n), 1_700_000_000.9)
+        (self.Rdir / "leer").mkdir()
+        (self.Rdir / "link").symlink_to(self.Rdir / "a.md")
+        b = self.make_remote().backend
+        fast = b._find_scan(str(self.Rdir))
+        self.assertIsNotNone(fast)
+        files, dirs, bad = b._sftp_scan(str(self.Rdir), strict=True)
+        key = lambda f: f["full"]  # noqa: E731
+        self.assertEqual(sorted(fast[0], key=key), sorted(files, key=key))
+        self.assertEqual(sorted(fast[1]), sorted(dirs))
+        self.assertEqual((bad, len(files)), ([], len(names)))
+
+    def test_without_gnu_find_sftp_takes_over(self):
+        self.touch(self.Rdir / "a.md", b"a")
+        b = self.make_remote().backend
+        b._FIND = "exit 97"
+        self.assertIsNone(b._find_scan(str(self.Rdir)))
+        self.assertEqual([f["full"] for f in b.scan_tree(str(self.Rdir))[0]], [str(self.Rdir / "a.md")])
+
+    def test_restat_matches_listing(self):
+        side = self.make_remote()
+        for n in ("a.md", "x y/ü'.md"):
+            self.touch(self.Rdir / n, b"abc", 1_700_000_000.9)
+        want = side.list([])
+        self.assertEqual(side.restat(["a.md", "x y/ü'.md", "fehlt.md"]), want)
 
     def test_connection_drop_mid_run(self):
         from vanguard_commander import transfer

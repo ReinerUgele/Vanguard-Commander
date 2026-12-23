@@ -91,6 +91,8 @@ class StateDB:
 
     # --- Protokoll ------------------------------------------------------------------------------
     def start_run(self) -> int:
+        # Rest eines Laufs, bei dem das Programm beendet wurde (je Paar läuft immer nur einer)
+        self.db.execute("UPDATE runs SET status = 'abgebrochen', finished = started WHERE status = 'läuft'")
         cur = self.db.execute("INSERT INTO runs (started, status) VALUES (?, 'läuft')", (time.time(),))
         self.db.commit()
         return int(cur.lastrowid)
@@ -110,6 +112,21 @@ class StateDB:
             "SELECT rel, COUNT(*) FROM log WHERE ts >= ? AND ok = 1 AND "
             "(detail LIKE 'hochgeladen%' OR detail LIKE 'heruntergeladen%') GROUP BY rel", (since,)).fetchall()
         return {r[0]: int(r[1]) for r in rows}
+
+    def transferred(self) -> list[str]:
+        """Alle Dateien, die laut Protokoll je übertragen wurden."""
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT rel FROM log WHERE ok = 1 AND (detail LIKE 'hochgeladen%' OR detail LIKE 'heruntergeladen%')")]
+
+    def tidy(self, idle_days: int = 7, log_days: int = 180) -> None:
+        """Läufe ohne Ereignis nach einer Woche, alles nach einem halben Jahr entfernen – sonst wächst die Datei
+        bei einem Abgleich alle 5 Minuten um rund 100 000 Einträge im Jahr."""
+        now = time.time()
+        self.db.execute("DELETE FROM runs WHERE started < ? AND status = 'synchron' AND id NOT IN "
+                        "(SELECT DISTINCT run_id FROM log)", (now - idle_days * 86400,))
+        self.db.execute("DELETE FROM log WHERE ts < ?", (now - log_days * 86400,))
+        self.db.execute("DELETE FROM runs WHERE started < ?", (now - log_days * 86400,))
+        self.db.commit()
 
     def commit(self) -> None:
         self.db.commit()

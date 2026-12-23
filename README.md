@@ -11,8 +11,8 @@
 
 # Vanguard Commander
 
-**A desktop app to manage your Linux servers and NAS devices:** dual-pane file manager, folder sync, Docker &
-Docker Compose, live logs, firewall and real SSH terminals – in one window, for Windows, macOS and Linux.
+**A desktop app to manage your Linux servers and NAS devices:** dual-pane file manager, folder sync, backups,
+Docker & Docker Compose, systemd services, live logs, firewall and real SSH terminals – in one window, for Windows, macOS and Linux.
 
 No web panel to expose, no agent to install by hand: Vanguard Commander connects via SSH and, if Docker is
 available, deploys a small signed helper daemon on the server automatically. Without Docker it works over plain SSH.
@@ -24,8 +24,8 @@ available, deploys a small signed helper daemon on the server automatically. Wit
 | Files | Docker & Compose | Terminal |
 |---|---|---|
 | ![Files](docs/screenshots/files.png) | ![Docker](docs/screenshots/docker.png) | ![Terminal](docs/screenshots/terminal.png) |
-| **Firewall** | **Log** | |
-| ![Firewall](docs/screenshots/firewall.png) | ![Log](docs/screenshots/log.png) | |
+| **Sync & backups** | **Services** | **Firewall** |
+| ![Sync](docs/screenshots/sync.png) | ![Services](docs/screenshots/services.png) | ![Firewall](docs/screenshots/firewall.png) |
 
 ## Features
 
@@ -38,16 +38,21 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   parallel, file dates kept
 * **Folder sync** PC ⇄ server: both ways or one way, SHA-256 per file, conflict decision with undo, sync recycle bin with size
   limit, emergency brake, preview before the first run, folder tree with checkboxes, safe default exclusions
-  (caches, environments, secrets, OS files), `.gitignore` support
+  (caches, environments, secrets, OS files), `.gitignore` support, side-by-side comparison of conflicting text files
+* **Several servers at once** – every sync pair keeps its own connection, no matter which server is selected
+* **Backups that start by themselves** – PC → server or **server → server** (e.g. mini PC → NAS) as soon as the target is
+  switched on; never deletes, keeps old versions, SHA-256 on both ends, resumes after an interruption
+* **Runs in the background** – tray icon, notifications (new files, conflicts, finished backups), optional autostart
 * **Move** between local and server (Shift+F6, Shift-drag) and **copy/move on the server itself** with
   Ctrl+X / Ctrl+C / Ctrl+V – the server does the work, nothing goes over the network
 * **Search in all subfolders** – local and on the server (from the current folder or everywhere), wildcards like
   `*.py`, works on NAS devices with BusyBox too
 * **NAS devices** (WD My Cloud, Synology, any SSH-capable box with BusyBox) – ready-made profile templates, no
   Docker needed; copying and moving on the NAS is done by the NAS itself
-* **Docker** – containers with start/stop/restart, logs, **live logs**, image pull
-* **Docker Compose** – projects are discovered automatically (running projects, container labels, file search in
-  configurable folders); *Pull & Up*, Up, Restart, Down with live output
+* **Docker & Compose** – one list of projects with their containers: start, stop, restart, update, live logs, shell in the
+  container, details (secrets masked), CPU/RAM, plain-text state ("keeps restarting", failed health check), selective
+  clean-up that never touches volumes; compose files are found automatically
+* **Services** – systemd services, timers and user services: state, start/stop, autostart, live journal
 * **Real SSH terminals** – interactive PTY sessions in tabs: `sudo`, `nano`, `htop`, `mc`, tab completion,
   correct box-drawing characters
 * **Live log windows** – containers, compose projects, systemd journal, the daemon itself
@@ -109,7 +114,7 @@ The folder-sync decisions (exclusions, local listing, SHA-256, per-file decision
 sure both always give the same result. The build scripts and GitHub Actions compile the Rust core automatically.
 
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.5.0-beta1`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.6.0-beta1`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

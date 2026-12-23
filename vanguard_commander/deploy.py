@@ -86,6 +86,31 @@ def try_ping(conn, port: int, secret: bytes) -> DaemonBackend | None:
         return None
 
 
+class DaemonOutdated(DeployError):
+    """Es läuft ein Daemon, aber in einer anderen Version – aktualisiert wird er nur beim normalen Verbinden."""
+
+
+def attach_daemon(conn, profile: dict) -> DaemonBackend | None:
+    """Nur anhängen, nichts ändern (für Verbindungen im Hintergrund): läuft der passende Daemon schon, wird er
+    benutzt. Ohne Daemon: None (dann reines SSH)."""
+    port = int(profile.get("daemon_port", 50105))
+    sftp = conn.open_sftp()
+    try:
+        with sftp.open(f"{remote_dir(conn)}/daemon.secret", "rb") as fh:
+            secret = fh.read().strip()
+    except OSError:
+        return None
+    finally:
+        sftp.close()
+    backend = try_ping(conn, port, secret) if len(secret) >= 32 else None
+    if backend is None:
+        return None
+    if backend.info.get("version") != bundled_daemon()[1] or backend.info.get("protocol") != PROTOCOL:
+        raise DaemonOutdated("Der Daemon auf dem Server hat eine andere Version – bitte einmal normal verbinden, "
+                             "dabei wird er aktualisiert.")
+    return backend
+
+
 def docker_prefix(conn, sudo_password: str) -> tuple[str, bytes | None]:
     probe = "info --format '{{.ServerVersion}}'"
     rc, out, err = conn.exec(f"docker {probe}", timeout=40)

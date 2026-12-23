@@ -7,14 +7,17 @@ Dieser Reiter plant nur:
 * „Alle X Minuten“ (Voreinstellung 5) / „Nur von Hand“.
 * „Bei Änderung“: der oberste PC-Ordner wird überwacht (kurz nach der letzten Änderung abgleichen, höchstens
   einmal pro Minute), der Server wird alle 5 Minuten mitgeprüft.
-Es läuft immer nur ein Abgleich gleichzeitig. Ein Paar läuft, solange der Commander mit dem Server seines Profils
-verbunden ist (später: Hintergrunddienst).
+* „Sobald erreichbar“ (Sicherungen): läuft, wenn der Server an ist und die letzte Sicherung lange genug her ist.
+Je Server läuft höchstens ein Abgleich, dazu höchstens eine Sicherung. Die Verbindungen baut :mod:`.links` selbst auf –
+egal, welcher Server oben gewählt ist. Rückfragen kommen nacheinander und nur, wenn das Fenster offen ist; sonst
+meldet sich das Symbol neben der Uhr.
 """
 
 from __future__ import annotations
 
 import os
 import posixpath
+import shutil
 import socket
 import time
 from pathlib import Path
@@ -27,20 +30,37 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import paths
-from ..config import sync_overlap
-from ..sync import LocalSide, PairConfig, RemoteSide, StateDB, SyncEngine
+from ..config import KEEP_FOREVER, clean_host, sync_overlap
+from ..sync import LocalSide, PairConfig, RelaySource, RelayTarget, RemoteSide, StateDB, SyncEngine
 from ..sync.sides import SYNC_DIR
 from ..transfer import fmt_duration
+from .backup_dialog import BackupDialog, every_text
+from .links import Links
 from .sync_dialog import DIRECTIONS, TRIGGERS, ConflictDecisionDialog, PreviewDialog, SyncPairDialog, rules_of
 from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
 REMOTE_CHECK_S = 300           # „bei Änderung“: so oft wird der Server mitgeprüft (Takt nicht unter 5 Minuten)
 LOCAL_QUIET_S = 3              # so lange nach der letzten lokalen Änderung warten
+ONLINE_RETRY_S = 30 * 60       # Sicherung gescheitert: frühestens nach so vielen Sekunden der nächste Versuch
 CHANGE_GAP_S = 60              # „bei Änderung“: höchstens ein Abgleich pro Minute
 
 
 def state_path(pair_id: str) -> Path:
     return paths.config_dir() / "sync" / f"{pair_id}.sqlite"
+
+
+def spool_path(pair_id: str) -> Path:
+    """Zwischenlager einer Sicherung von Server zu Server."""
+    return paths.config_dir() / "sync" / "zwischenlager" / pair_id
+
+
+def is_backup(p: dict) -> bool:
+    return p.get("kind") == "backup"
+
+
+def needs(p: dict) -> list[str]:
+    """Profile, zu denen dieses Paar eine Verbindung braucht."""
+    return [n for n in dict.fromkeys((p.get("source_profile"), p["profile"])) if n]
 
 
 def short(path: str, n: int = 48) -> str:
@@ -117,7 +137,14 @@ class SyncTab(QWidget):
         super().__init__()
         self.main = main
         self.label = socket.gethostname() or "pc"
-        self._running: dict | None = None        # {"pair": id, "task": Task}
+        self.links = Links(main)
+        self.links.changed.connect(self._link_changed)
+        self._runs: dict[str, dict] = {}         # Paar → {"task", "t0", "main": nutzt die Verbindung des Fensters, …}
+        self._questions: list = []               # Rückfragen, eine nach der anderen
+        self._in_question = False
+        self.halted = False                      # „Sync anhalten“ im Symbol neben der Uhr (gilt für diese Sitzung)
+        self._noted: dict[str, str] = {}         # zuletzt gemeldetes Problem je Paar (nicht alle 5 min wieder)
+        self._last_ok: dict[str, float] = {}     # letzte fertige Sicherung (aus der Datenbank)
         self._asked: dict[str, tuple] = {}       # zuletzt gezeigte offene Konflikte je Paar (nicht alle 5 min neu)
         self._asking = False
         self._editing: str | None = None        # Paar, dessen Dialog gerade offen ist – läuft dann nicht los
@@ -152,8 +179,8 @@ class SyncTab(QWidget):
     # --- Aufbau --------------------------------------------------------------------------
     def _build(self):
         v = QVBoxLayout(self)
-        intro = QLabel("Ordnerpaare PC ↔ Server werden automatisch abgeglichen, solange der Commander mit dem Server "
-                       "des Paars verbunden ist. Jede Datei wird per SHA-256 geprüft; nichts wird still überschrieben "
+        intro = QLabel("Ordnerpaare PC ↔ Server werden automatisch abgeglichen, solange der Commander läuft – egal, "
+                       "welcher Server oben gewählt ist. Jede Datei wird per SHA-256 geprüft; nichts wird still überschrieben "
                        "oder endgültig gelöscht. Anlegen auch per Rechtsklick im Dateien-Reiter.")
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color: {GREY};")
@@ -166,7 +193,7 @@ class SyncTab(QWidget):
                         "liefert dieselben Ergebnisse und springt ein, wenn der Rust-Kern fehlt.")
         v.addWidget(kern)
         self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(["Name", "💻 PC", "🐧 Server", "Richtung", "Abgleich", "Status",
+        self.table.setHorizontalHeaderLabels(["Name", "💻 PC / Quelle", "🐧 Server / Ziel", "Richtung", "Abgleich", "Status",
                                               "Zuletzt", "Papierkorb"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -189,6 +216,10 @@ class SyncTab(QWidget):
         row = QHBoxLayout()
         row.addWidget(button("➕ Neues Paar …", lambda: self.new_pair(), bg="#2e7d32", fg="#ffffff",
                              tip="Einen Ordner auf dem PC mit einem Ordner auf einem Server verbinden"))
+        row.addWidget(button("🛟 Neue Sicherung …", self.new_backup, bg="#1f3a58",
+                             tip="Einen Ordner vom PC oder von einem Server auf einen anderen Server sichern – z. B. das "
+                                 "Archiv vom Mini PC auf die NAS, sobald sie an ist.\nAm Ziel wird nie etwas gelöscht, "
+                                 "alte Fassungen bleiben erhalten."))
         self.b_edit = button("✏️ Bearbeiten …", self.edit_pair, tip="Einstellungen des Paars (Doppelklick)")
         self.b_run = button("▶ Jetzt abgleichen", self.run_selected, tip="Sofort abgleichen")
         self.b_pause = button("⏸ Pausieren", self.toggle_pause,
@@ -217,7 +248,7 @@ class SyncTab(QWidget):
         pid = self._selected_id()
         for b in (self.b_edit, self.b_run, self.b_pause, self.b_log, self.b_conf, self.b_trash, self.b_del):
             b.setEnabled(pid is not None)
-        self.b_stop.setVisible(self._running is not None)
+        self.b_stop.setVisible(bool(self._runs))
         p = self.pair(pid) if pid else None
         self.b_pause.setText("▶ Fortsetzen" if p and p["paused"] else "⏸ Pausieren")
 
@@ -232,6 +263,8 @@ class SyncTab(QWidget):
             hit = self._overlap(p)
             if hit:
                 status, color = f"⚠ überschneidet sich mit „{hit[0]['name']}“ ({hit[1]}) – bitte ändern", RED
+            elif self.halted and p["id"] not in self._runs:
+                status, color = "⏸ Sync angehalten (Symbol neben der Uhr → fortsetzen)", GREY
             elif p["paused"]:
                 status, color = self._status.get(p["id"], ("⏸ pausiert", GREY))
                 if not status.startswith("⏸"):
@@ -242,10 +275,12 @@ class SyncTab(QWidget):
             lim = p.get("trash_max_mb", 2048)
             trash_txt = (fmt_bytes(trash_bytes) if trash_bytes is not None else "–") + \
                 (f" / {fmt_bytes(lim * 1024 * 1024)}" if lim else "")
-            vals = [p["name"], m(short(p["local"])), m(f"{p['profile']}: {short(p['remote'], 36)}"),
+            src = f"{p['source_profile']}: {short(p['local'], 36)}" if p.get("source_profile") else short(p["local"])
+            vals = [p["name"], m(src), m(f"{p['profile']}: {short(p['remote'], 36)}"),
+                    "🛟 Sicherung, nie löschen" if is_backup(p) else
                     dict(DIRECTIONS)[p["direction"]].split(" (")[0] + ("" if p["propagate_deletes"] else ", nie löschen"),
-                    (f"alle {p['interval_min']} min" if p["trigger"] == "interval" else
-                     dict(TRIGGERS)[p["trigger"]].split(" (")[0]),
+                    (every_text(p) if is_backup(p) else f"alle {p['interval_min']} min" if p["trigger"] == "interval" else
+                     dict(TRIGGERS)[p["trigger"]].split(" (")[0] if p["trigger"] in dict(TRIGGERS) else "sobald erreichbar"),
                     status, last, trash_txt]
             for c, val in enumerate(vals):
                 it = QTableWidgetItem(val)
@@ -261,11 +296,38 @@ class SyncTab(QWidget):
             if p["id"] == keep:
                 t.selectRow(r)
         self._update_buttons()
+        self._update_tray()
+
+    def _update_tray(self):
+        tray = getattr(self.main, "tray", None)
+        if tray is None or not self.pairs():
+            return
+        texts = [self._status.get(p["id"], ("", ""))[0] for p in self.pairs() if not p["paused"]]
+        bad = sum(x.startswith(("⚠", "⛔", "⏳", "⚖")) for x in texts)
+        tray.set_state("Sync angehalten" if self.halted else f"⚠ {bad} Sync-Paar(e) brauchen dich" if bad else
+                       "Sync läuft gerade" if self._runs else f"{len(texts)} Sync-Paar(e) aktiv")
 
     def _initial_status(self, p: dict) -> tuple[str, str]:
-        if self.main.backend is None or self.main.current_profile_name() != p["profile"]:
-            return f"wartet auf Verbindung zu „{p['profile']}“", GREY
+        if p["trigger"] == "online" and time.time() - (ok := self._backup_ok(p)) < p["interval_min"] * 60:
+            next_ = time.strftime("%d.%m. %H:%M", time.localtime(ok + p["interval_min"] * 60))
+            return f"✔ gesichert – nächste Sicherung ab {next_}", GREEN
+        for name in needs(p):
+            if self.links.backend(name) is None:
+                return self.links.status(name)
         return "bereit", BLUE
+
+    def _backup_ok(self, p: dict) -> float:
+        """Wann lief die letzte vollständige Sicherung? (übersteht einen Neustart)"""
+        if p["id"] not in self._last_ok:
+            ts = 0.0
+            try:
+                db = StateDB(state_path(p["id"]))
+                ts = next((float(r["started"]) for r in db.runs(200) if r["status"] == "synchron"), 0.0)
+                db.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._last_ok[p["id"]] = ts
+        return self._last_ok[p["id"]]
 
     def _last_text(self, p: dict) -> tuple[str, int | None]:
         try:
@@ -295,20 +357,54 @@ class SyncTab(QWidget):
             self.main.log(f"Sync-Paar angelegt: „{p['name']}“ ({p['local']} ⇄ {p['profile']}:{p['remote']})")
             self.main.tabs.setCurrentWidget(self)
             self._select(p["id"])
-            if self._can_run(p) and QMessageBox.question(
+            if not p["paused"] and not self._overlap(p) and QMessageBox.question(
                     self, "Abgleichen", f"„{p['name']}“ jetzt zum ersten Mal abgleichen?\n\n"
                     "Zuerst kommt eine Vorschau, was übertragen würde – erst danach wird abgeglichen.") == QMessageBox.StandardButton.Yes:
                 self.enqueue(p["id"])
+
+    def new_backup(self):
+        dlg = BackupDialog(self, None)
+        if not dlg.exec():
+            return
+        p = dlg.result_pair
+        self.pairs().append(p)
+        self.save()
+        self.main.log(f"Sicherung angelegt: „{p['name']}“ ({p['source_profile'] or 'PC'}:{p['local']} → "
+                      f"{p['profile']}:{p['remote']})")
+        self.main.tabs.setCurrentWidget(self)
+        self._select(p["id"])
+        self.enqueue(p["id"], quiet=True)             # zuerst kommt immer die Vorschau
+
+    def _show_versions(self, p: dict):
+        """Sicherung: Wo liegen die alten Fassungen?"""
+        path = posixpath.join(p["remote"], SYNC_DIR, "papierkorb")
+        days = p.get("trash_days", 30)
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Alte Fassungen – {p['name']}")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText("Wird eine Datei an der Quelle geändert, bleibt die vorige Fassung auf dem Ziel – "
+                    + ("für immer" if days >= KEEP_FOREVER else f"{days} Tag(e) lang") +
+                    f", sortiert nach Datum und Uhrzeit:\n\n{self.main.masker.text(p['profile'] + ': ' + path)}\n\n"
+                    "An der Quelle Gelöschtes bleibt am Ziel an seinem Platz.")
+        b = box.addButton("Im Dateimanager zeigen", QMessageBox.ButtonRole.ActionRole)
+        b.setEnabled(self.links.is_main(p["profile"]))
+        if not b.isEnabled():
+            b.setToolTip(f"Dafür oben mit „{p['profile']}“ verbinden")
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is b:
+            self.main.files.jump_remote(path)
+            self.main.tabs.setCurrentWidget(self.main.files)
 
     def edit_pair(self):
         pid = self._selected_id()
         p = self.pair(pid) if pid else None
         if not p:
             return
-        if self._running and self._running["pair"] == pid:
+        if pid in self._runs:
             QMessageBox.information(self, "Sync", "Das Paar gleicht gerade ab – bitte warten oder abbrechen.")
             return
-        dlg = SyncPairDialog(self, p)
+        dlg = BackupDialog(self, p) if is_backup(p) else SyncPairDialog(self, p)
         self._editing = pid
         try:
             accepted = dlg.exec()
@@ -316,13 +412,14 @@ class SyncTab(QWidget):
             self._editing = None
         if accepted:
             new = dlg.result_pair
-            if (new["local"], new["remote"], new["profile"]) != (p["local"], p["remote"], p["profile"]):
+            if any(new.get(k) != p.get(k) for k in ("local", "remote", "profile", "source_profile")):
                 # andere Ordner → alter Stand passt nicht mehr: neu beginnen (erster Abgleich löscht nichts)
                 try:
                     state_path(pid).unlink(missing_ok=True)
                 except OSError:
                     pass
-            else:
+                self._last_ok.pop(pid, None)
+            elif not is_backup(p):
                 self._ask_newly_excluded(p, new)
             self._brake.discard(pid)
             p.clear()
@@ -376,9 +473,9 @@ class SyncTab(QWidget):
         if QMessageBox.question(self, "Entfernen", f"Sync-Paar „{p['name']}“ entfernen?\n\nDie Ordner und Dateien "
                                 "auf beiden Seiten bleiben unverändert.") != QMessageBox.StandardButton.Yes:
             return
-        if self._running and self._running["pair"] == pid:
-            self.cancel_running()
+        self.cancel(pid)
         self.pairs().remove(p)
+        shutil.rmtree(spool_path(pid), ignore_errors=True)
         try:
             state_path(pid).unlink(missing_ok=True)
         except OSError:
@@ -390,8 +487,8 @@ class SyncTab(QWidget):
         p = self.pair(pid) if pid else None
         if p:
             p["paused"] = not p["paused"]
-            if p["paused"] and self._running and self._running["pair"] == pid:
-                self.cancel_running()
+            if p["paused"]:
+                self.cancel(pid)
             self._queue = [q for q in self._queue if q[0] != pid]
             self.save()
             self.main.log(f"Sync „{p['name']}“ {'pausiert' if p['paused'] else 'fortgesetzt'}")
@@ -403,28 +500,94 @@ class SyncTab(QWidget):
 
     # --- Planung -------------------------------------------------------------------------
     def _can_run(self, p: dict) -> bool:
-        return (not p["paused"] and self.main.backend is not None and self.main.conn is not None
-                and self.main.current_profile_name() == p["profile"] and not self._overlap(p)
-                and p["id"] != self._editing)
+        return self._allowed(p) and all(self.links.backend(n) is not None for n in needs(p))
+
+    def _allowed(self, p: dict) -> bool:
+        return not p["paused"] and not self._overlap(p) and p["id"] != self._editing
 
     def on_connected(self):
-        self._last_run.clear()            # nach dem Verbinden: alle Paare dieses Servers einmal abgleichen
-        self._brake.clear()
+        """Das Hauptfenster hat verbunden: Paare dieses Servers gleich abgleichen."""
+        name = self.main.current_profile_name()
+        self.links.clear_waiting(name)
+        for p in self.pairs():
+            if name in needs(p) and p["id"] not in self._runs:
+                self._last_run.pop(p["id"], None)
+                self._brake.discard(p["id"])
+                self._status.pop(p["id"], None)
         self.refresh_table()
         QTimer.singleShot(2000, self._tick)
 
     def on_disconnected(self):
-        self.cancel_running()
+        """Das Hauptfenster trennt: nur Abgleiche abbrechen, die dessen Verbindung benutzen. Sie laufen gleich über
+        eine eigene Verbindung weiter."""
+        for pid, run in list(self._runs.items()):
+            if run["main"]:
+                run["task"].cancel()
+                run["again"] = True
+        for p in self.pairs():
+            if p["id"] not in self._runs and p["id"] not in self._brake:
+                self._status.pop(p["id"], None)
+        self.refresh_table()
+
+    def shutdown(self):
+        """Programmende: alles abbrechen, Hintergrund-Verbindungen schließen."""
+        self.timer.stop()
         self._queue.clear()
+        self._questions.clear()
+        for run in self._runs.values():
+            run["task"].cancel()
+        self.links.forget()
+
+    def on_profiles_changed(self):
+        """Einstellungen gespeichert: neue Adressen/Anmeldungen gelten sofort."""
+        busy = {n for pid in self._runs if (p := self.pair(pid)) for n in needs(p)}
+        for name in list(self.links._links):
+            if name not in busy:
+                self.links.forget(name)
         self._status.clear()
         self.refresh_table()
+        QTimer.singleShot(500, self._tick)
+
+    def run_all(self):
+        """Alle nicht pausierten Paare jetzt abgleichen (Menü am Symbol neben der Uhr)."""
+        if self.halted:
+            self.set_halted(False)
+        for p in self.pairs():
+            if self._allowed(p) and p["id"] not in self._brake:
+                for name in needs(p):
+                    self.links.want(name, now=True)
+                self.enqueue(p["id"], quiet=True)
+
+    def set_halted(self, on: bool):
+        self.halted = on
+        if on:
+            self._queue.clear()
+            for pid in list(self._runs):
+                self.cancel(pid)
+        else:
+            self._last_run.clear()
+            QTimer.singleShot(0, self._tick)
+        self.main.log("Sync angehalten – läuft erst nach „Sync fortsetzen“ weiter" if on else "Sync läuft weiter")
+        self.refresh_table()
+
+    def _link_changed(self, name: str):
+        for p in self.pairs():
+            if name in needs(p) and p["id"] not in self._runs and p["id"] not in self._brake and \
+                    not self._status.get(p["id"], ("", ""))[0].startswith(("⚠", "⚖", "⏸")):
+                self._status.pop(p["id"], None)
+        self.refresh_table()
+        if self.links.backend(name) is not None:
+            QTimer.singleShot(0, self._tick)
 
     def _tick(self):
         now = time.time()
+        self.links.close_idle({n for pid in self._runs if (p := self.pair(pid)) for n in needs(p)})
+        if self.halted:
+            return
         for p in self.pairs():
-            if not self._can_run(p) or p["id"] in self._brake:
+            if not self._allowed(p) or p["id"] in self._brake or p["id"] in self._runs:
                 continue
-            if any(q[0] == p["id"] for q in self._queue) or (self._running and self._running["pair"] == p["id"]):
+            if any(q[0] == p["id"] for q in self._queue):
                 continue
             last = self._last_run.get(p["id"])
             due = last is None and p["trigger"] != "manual"
@@ -434,64 +597,114 @@ class SyncTab(QWidget):
                 changed = self._dirty.get(p["id"], 0)
                 due = (changed > last and now - changed >= LOCAL_QUIET_S and now - last >= CHANGE_GAP_S) or \
                     now - last >= REMOTE_CHECK_S
-            if due:
+            elif p["trigger"] == "online":
+                due = now - max(self._backup_ok(p), 0) >= p["interval_min"] * 60 and \
+                    (last is None or now - last >= ONLINE_RETRY_S)
+            if not due:
+                continue
+            if self._can_run(p):
                 self.enqueue(p["id"], quiet=True)
+            else:
+                for name in needs(p):
+                    self.links.want(name)
 
     def enqueue(self, pid: str, allow: bool = False, quiet: bool = False):
         p = self.pair(pid)
         if not p:
             return
-        if not self._can_run(p):
+        if not self._allowed(p):
             if not quiet:
                 hit = self._overlap(p)
                 QMessageBox.information(self, "Sync", (
                     f"„{p['name']}“ überschneidet sich mit „{hit[0]['name']}“ ({hit[1]}) – bitte einen der beiden "
-                    "Ordner ändern." if hit else f"„{p['name']}“ ist pausiert." if p["paused"] else
-                    f"Für „{p['name']}“ bitte zuerst mit „{p['profile']}“ verbinden."))
+                    "Ordner ändern." if hit else f"„{p['name']}“ ist pausiert."))
             return
         if allow:
             self._brake.discard(pid)
-        self._queue = [q for q in self._queue if q[0] != pid] + [(pid, allow)]
+        old = next((q for q in self._queue if q[0] == pid), None)
+        self._queue = [q for q in self._queue if q[0] != pid] + [(pid, allow or bool(old and old[1]))]
+        if not self._can_run(p):                       # Verbindung kommt gleich – danach geht es von selbst los
+            for name in needs(p):
+                self.links.want(name, now=not quiet)
+            if not quiet:
+                missing = next((n for n in needs(p) if self.links.backend(n) is None), "")
+                if missing and self.links._link(missing).state == "wartet":
+                    self._queue = [q for q in self._queue if q[0] != pid]
+                    QMessageBox.information(self, "Sync", f"„{p['name']}“ – {self.links.status(missing)[0]}")
+            self.refresh_table()
+            return
         self._next()
 
+    def _slot(self, p: dict) -> str:
+        """Je Server ein Abgleich, dazu eine Sicherung – eine lange Sicherung hält den Abgleich nicht auf."""
+        return "sicherung" if is_backup(p) else p["profile"]
+
     def _next(self):
-        if self._running is not None or not self._queue:
-            return
-        pid, allow = self._queue.pop(0)
-        p = self.pair(pid)
-        if not p or not self._can_run(p):
-            return self._next()
+        busy = {self._slot(p) for pid in self._runs if (p := self.pair(pid))}
+        for item in list(self._queue):
+            pid, allow = item
+            p = self.pair(pid)
+            if not p or not self._allowed(p):
+                self._queue.remove(item)
+                continue
+            if pid in self._runs or self._slot(p) in busy or not self._can_run(p):
+                continue
+            self._queue.remove(item)
+            busy.add(self._slot(p))
+            self._start(pid, p, allow)
+
+    def _start(self, pid: str, p: dict, allow: bool):
         cfg = PairConfig(p["name"], p["local"], p["remote"], direction=p["direction"],
                          propagate_deletes=p["propagate_deletes"], excludes=p["excludes"],
                          groups=p.get("exclude_groups"), use_gitignore=p.get("use_gitignore", True),
-                         local_label=self.label, remote_label=p["profile"], initial=p.get("initial", "merge"),
+                         local_label=p.get("source_profile") or self.label, remote_label=p["profile"], initial=p.get("initial", "merge"),
                          conflict=p.get("conflict", "copy"), trash_days=p.get("trash_days", 30),
                          resend_missing=p.get("resend_missing", True), trash_max_mb=p.get("trash_max_mb", 2048),
                          trash_skip_mb=p.get("trash_skip_mb", 0), repeat_max=p.get("repeat_max", 10))
-        backend = self.main.backend
+        backend = self.links.backend(p["profile"])
+        source = self.links.backend(p["source_profile"]) if p.get("source_profile") else None
+        same = source is not None and self._same_server(p)
         quiet_run = not allow
+        uses_main = self.main.backend is not None and self.main.backend in (backend, source)
 
         def job(task):
             db = StateDB(state_path(pid))
             try:
-                eng = SyncEngine(cfg, LocalSide(p["local"], self.label), RemoteSide(backend, p["remote"],
-                                                                                    p["profile"]), db)
+                if source is not None:
+                    left = RelaySource(source, p["local"], p["source_profile"])
+                    right = RelayTarget(backend, p["remote"], p["profile"], spool_path(pid), same)
+                else:
+                    left, right = LocalSide(p["local"], self.label), RemoteSide(backend, p["remote"], p["profile"])
+                eng = SyncEngine(cfg, left, right, db)
                 return eng.run(task, allow_destructive=allow)
             finally:
                 db.close()
 
-        self._status[pid] = ("🔄 gleicht ab …", BLUE)
-        self.main.transfers_running = getattr(self.main, "transfers_running", 0) + 1
+        self._status[pid] = ("🔄 sichert …" if is_backup(p) else "🔄 gleicht ab …", BLUE)
+        if uses_main:
+            self.main.transfers_running = getattr(self.main, "transfers_running", 0) + 1
         task = self.main.tasks.run(job, with_task=True, on_ok=lambda res: self._done(pid, res, quiet_run),
                                    on_fail=lambda exc: self._failed(pid, exc), on_progress=lambda i: self._progress(pid, i))
-        self._running = {"pair": pid, "task": task, "t0": time.time(), "total": 0, "resumed": 0}
-        self.bar.setVisible(False)
+        self._runs[pid] = {"task": task, "t0": time.time(), "main": uses_main, "again": False}
+        if len(self._runs) == 1:
+            self.bar.setVisible(False)
         self.refresh_table()
 
+    def _same_server(self, p: dict) -> bool:
+        def key(name):
+            prof = self.main.config.profile(name)
+            return clean_host(prof.get("host", ""))[0].lower(), int(prof.get("ssh_port", 22) or 22)
+        return key(p["source_profile"]) == key(p["profile"])
+
+    def _shown(self) -> str | None:
+        """Welcher Lauf in der Fortschrittszeile steht: der des markierten Paars, sonst der älteste."""
+        sel = self._selected_id()
+        return sel if sel in self._runs else next(iter(self._runs), None)
+
     def _progress(self, pid: str, info):
-        if not self._running or self._running["pair"] != pid:
-            return
         p = self.pair(pid)
+        if pid != self._shown() or not p:
+            return
         kind = info[0]
         if kind == "text":
             self.info.setText(f"„{p['name']}“: {info[1]}")
@@ -502,16 +715,21 @@ class SyncTab(QWidget):
             if total > 1024 * 1024:
                 self.bar.setVisible(True)
                 self.bar.setValue(int(done * 1000 / max(1, total)))
-                el = max(0.1, time.time() - self._running["t0"])
+                el = max(0.1, time.time() - self._runs[pid]["t0"])
                 speed = done / el
                 rest = f" · noch ca. {fmt_duration((total - done) / speed)}" if speed > 0 and total > done else ""
                 self.bar.setFormat(f"{fmt_bytes(done)} / {fmt_bytes(total)}{rest}")
 
-    def _finish(self):
-        self.main.transfers_running = max(0, getattr(self.main, "transfers_running", 1) - 1)
-        self._running = None
-        self.bar.setVisible(False)
-        self.info.setText("")
+    def _finish(self, pid: str):
+        run = self._runs.pop(pid, None)
+        if run and run["main"]:
+            self.main.transfers_running = max(0, getattr(self.main, "transfers_running", 1) - 1)
+        if run and run["again"]:                 # nur wegen des Trennens abgebrochen → gleich noch einmal
+            self._last_run.pop(pid, None)
+            self._status.pop(pid, None)
+        if not self._runs:
+            self.bar.setVisible(False)
+            self.info.setText("")
         self.refresh_table()
         self._rewatch()                      # neu entstandene Ordner mit überwachen
         QTimer.singleShot(0, self._next)
@@ -525,15 +743,9 @@ class SyncTab(QWidget):
             self._brake.add(pid)
             self._status[pid] = ("⏳ Vorschau – bitte bestätigen", YELLOW)
             self.main.log(f"Sync „{name}“: Vorschau – {res.get('notbremse')}")
-            self._finish()
-            if not p:
-                return
-            answer = PreviewDialog(self, p, res).exec()
-            if answer == QDialog.DialogCode.Accepted:
-                self.enqueue(pid, allow=True)
-            elif answer == PreviewDialog.EDIT:
-                self._select(pid)
-                self.edit_pair()
+            self._finish(pid)
+            if p:
+                self._ask(pid, lambda: self._ask_preview(p, res), f"„{name}“: Vorschau ist fertig – bitte bestätigen")
             return
         if st == "wiederholt":
             self._status[pid] = ("⏸ angehalten – Datei ändert sich ständig", RED)
@@ -541,25 +753,17 @@ class SyncTab(QWidget):
             if p:
                 p["paused"] = True
                 self.save()
-            self._finish()
+            self._finish(pid)
             if p:
-                self._ask_repeat(p, res)
+                self._ask(pid, lambda: self._ask_repeat(p, res),
+                          f"„{name}“ angehalten – eine Datei ändert sich ständig. Bitte entscheiden.")
             return
         if st == "notbremse":
             self._brake.add(pid)
             self._status[pid] = ("⛔ Notbremse – bitte prüfen", RED)
             self.main.log(f"Sync „{name}“: Notbremse – {res.get('notbremse')}", error=True)
-            self._finish()
-            if QMessageBox.warning(
-                    self, "Notbremse",
-                    f"Sync „{name}“ angehalten:\n\n{res.get('notbremse')}.\n\n"
-                    f"Hochladen {res.get('hochladen', 0)} · Herunterladen {res.get('herunterladen', 0)} · "
-                    f"Papierkorb PC {res.get('papierkorb_lokal', 0)} · Papierkorb Server {res.get('papierkorb_server', 0)}"
-                    "\n\nTrotzdem ausführen? (Gelöschtes und Überschriebenes landet im Sync-Papierkorb, sofern "
-                    "eingeschaltet.)",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
-                self.enqueue(pid, allow=True)
+            self._finish(pid)
+            self._ask(pid, lambda: self._ask_brake(pid, name, res), f"„{name}“: Notbremse – {res.get('notbremse')}")
             return
         moved = res.get("hochladen", 0) + res.get("herunterladen", 0) + res.get("papierkorb_lokal", 0) + \
             res.get("papierkorb_server", 0)
@@ -568,12 +772,20 @@ class SyncTab(QWidget):
         if st == "Entscheidung nötig":
             self._status[pid] = (f"⚖ {asks} Konflikt(e) – deine Entscheidung", YELLOW)
         elif st == "synchron":
-            text = "✔ synchron" + (f" · {conf} Konflikt(e)" if conf else "")
-            self._status[pid] = (text, YELLOW if conf else GREEN)
+            unread, later = res.get("nicht_lesbar", 0), res.get("später", 0)
+            text = "✔ synchron" + (f" · {conf} Konflikt(e)" if conf else "") + \
+                (f" · {later} folgen beim nächsten Mal" if later else "") + \
+                (f" · ⚠ {unread} Ordner/Dateien nicht lesbar – siehe Protokoll" if unread else "")
+            self._status[pid] = (text, YELLOW if conf or unread else GREEN)
+            if p and p["trigger"] == "online" and not (conf or unread or later):
+                self._status.pop(pid)            # „gesichert – nächste Sicherung ab …“
         elif st == "abgebrochen":
             self._status[pid] = ("abgebrochen – geht beim nächsten Mal weiter", YELLOW)
         else:
             self._status[pid] = (f"⚠ {len(res.get('errors', {}))} Fehler – siehe Protokoll", RED)
+        if st == "synchron" and p and is_backup(p):
+            self._last_ok[pid] = time.time()
+        self._notify_result(pid, p, res)
         if moved or conf or st not in ("synchron", "Entscheidung nötig"):
             detail = (f"↑{res.get('hochladen', 0)} ↓{res.get('herunterladen', 0)} "
                       f"🗑PC {res.get('papierkorb_lokal', 0)} 🗑Server {res.get('papierkorb_server', 0)}"
@@ -581,14 +793,15 @@ class SyncTab(QWidget):
             errs = res.get("errors") or {}
             self.main.log(f"Sync „{name}“: {st} · {detail}" +
                           ("".join(f"\n  {k}: {v}" for k, v in list(errs.items())[:10]) if errs else ""),
-                          error=bool(errs))
-        self._finish()
+                          error=bool(errs) and st != "abgebrochen")
+        self._finish(pid)
         if asks and p:
             items = (res.get("plan").ask if res.get("plan") else []) or []
             key = tuple(sorted((i["rel"], i["l_sha"], i["r_sha"]) for i in items))
             if not quiet or self._asked.get(pid) != key:      # gleiche Frage nicht alle 5 Minuten wieder
                 self._asked[pid] = key
-                self.ask_conflicts(p, items)
+                self._ask(pid, lambda: self.ask_conflicts(p, items),
+                          f"„{name}“: {asks} Datei(en) auf beiden Seiten geändert – bitte entscheiden")
 
     def ask_conflicts(self, p: dict, items: list[dict]) -> None:
         """Entscheidungsdialog: welche Fassung bleibt? Danach sofort abgleichen."""
@@ -651,12 +864,94 @@ class SyncTab(QWidget):
         p = self.pair(pid)
         self._last_run[pid] = time.time()
         self._status[pid] = (f"⚠ {exc}", RED)
-        self.main.log(f"Sync „{p['name'] if p else pid}“ fehlgeschlagen: {exc}", error=True)
-        self._finish()
+        name = p["name"] if p else pid
+        again = self._runs.get(pid, {}).get("again")
+        if not again:                                    # beim Trennen/Umschalten ist das kein Fehler
+            self.main.log(f"Sync „{name}“ fehlgeschlagen: {exc}", error=True)
+            self._note_problem(pid, f"„{name}“ fehlgeschlagen: {exc}")
+        self._finish(pid)
+
+    # --- Rückfragen und Meldungen -------------------------------------------------------------
+    def _ask(self, pid: str, fn, text: str) -> None:
+        """Rückfrage stellen – nacheinander, und nur bei offenem Fenster. Sonst meldet sich das Symbol neben der Uhr."""
+        self._questions = [q for q in self._questions if q[0] != pid] + [(pid, fn)]
+        if not self.main.is_open():
+            self.main.notify("Sync braucht dich", text, urgent=True)
+        QTimer.singleShot(0, self.show_questions)
+
+    def show_questions(self) -> None:
+        from PyQt6.QtWidgets import QApplication
+        if self._in_question or not self._questions or not self.main.is_open():
+            return
+        if QApplication.activeModalWidget() is not None:       # erst den offenen Dialog zu Ende
+            QTimer.singleShot(1500, self.show_questions)
+            return
+        pid, fn = self._questions.pop(0)
+        self._in_question = True
+        try:
+            if self.pair(pid):
+                fn()
+        finally:
+            self._in_question = False
+        if self._questions:
+            QTimer.singleShot(0, self.show_questions)
+
+    def _ask_preview(self, p: dict, res: dict) -> None:
+        answer = PreviewDialog(self, p, res).exec()
+        if answer == QDialog.DialogCode.Accepted:
+            self.enqueue(p["id"], allow=True)
+        elif answer == PreviewDialog.EDIT:
+            self._select(p["id"])
+            self.edit_pair()
+
+    def _ask_brake(self, pid: str, name: str, res: dict) -> None:
+        if QMessageBox.warning(
+                self, "Notbremse",
+                f"Sync „{name}“ angehalten:\n\n{res.get('notbremse')}.\n\n"
+                f"Hochladen {res.get('hochladen', 0)} · Herunterladen {res.get('herunterladen', 0)} · "
+                f"Papierkorb PC {res.get('papierkorb_lokal', 0)} · Papierkorb Server {res.get('papierkorb_server', 0)}"
+                "\n\nTrotzdem ausführen? (Gelöschtes und Überschriebenes landet im Sync-Papierkorb, sofern "
+                "eingeschaltet.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.enqueue(pid, allow=True)
+
+    def _note_problem(self, pid: str, text: str) -> None:
+        if self._noted.get(pid) != text:                 # dasselbe Problem nicht bei jedem Lauf wieder melden
+            self._noted[pid] = text
+            self.main.notify("Sync", text, urgent=True)
+
+    def _notify_result(self, pid: str, p: dict | None, res: dict) -> None:
+        if not p or res.get("status") == "abgebrochen":
+            return
+        errs = res.get("errors") or {}
+        if errs:
+            rel, why = next(iter(errs.items()))
+            self._note_problem(pid, f"„{p['name']}“: {len(errs)} Fehler – {rel}: {why}")
+            return
+        if res.get("status") != "synchron":
+            return
+        self._noted.pop(pid, None)
+        if is_backup(p):
+            if res.get("hochladen"):
+                self.main.notify("Sicherung fertig", f"„{p['name']}“: {res['hochladen']} neue oder geänderte Datei(en) "
+                                 f"auf „{p['profile']}“, Prüfsummen bestätigt.")
+            return
+        plan = res.get("plan")
+        new = [a.rel for a in plan.actions if a.op == "down"] if plan else []
+        if new:
+            names = ", ".join(posixpath.basename(r) for r in new[:3]) + (f" und {len(new) - 3} weitere" if len(new) > 3 else "")
+            self.main.notify(f"Neu von „{p['profile']}“", f"{names}  ({p['name']})")
+
+    def cancel(self, pid: str) -> None:
+        if pid in self._runs:
+            self._runs[pid]["task"].cancel()
 
     def cancel_running(self):
-        if self._running is not None:
-            self._running["task"].cancel()
+        """Knopf „Abbrechen“: den markierten Lauf, sonst den angezeigten."""
+        pid = self._shown()
+        if pid:
+            self.cancel(pid)
             self.info.setText("Breche ab …")
 
     def run_selected(self):
@@ -674,7 +969,7 @@ class SyncTab(QWidget):
             self._watch.removePaths(dirs)
         self._watch_map = {}
         for p in self.pairs():
-            if p["paused"] or p["trigger"] != "change" or not Path(p["local"]).is_dir():
+            if p["paused"] or p["trigger"] != "change" or p.get("source_profile") or not Path(p["local"]).is_dir():
                 continue
             self._watch_map[os.path.normcase(os.path.normpath(p["local"]))] = p["id"]
         if self._watch_map:
@@ -705,7 +1000,7 @@ class SyncTab(QWidget):
             db.close()
         copies = []
         rules = rules_of(p)
-        for cur, dirs, files in os.walk(p["local"]):
+        for cur, dirs, files in os.walk(p["local"]) if not is_backup(p) else ():
             rel = os.path.relpath(cur, p["local"]).replace(os.sep, "/")
             dirs[:] = [d for d in dirs if not rules.excluded(d if rel == "." else f"{rel}/{d}", is_dir=True)]
             copies += [os.path.join(cur, f) for f in files if "(Konflikt " in f]
@@ -801,18 +1096,20 @@ class SyncTab(QWidget):
             QMessageBox.information(dlg, "Rückgängig", "Bitte erst einen Eintrag wählen.")
             return
         h = it.data(Qt.ItemDataRole.UserRole)
-        if self._running and self._running["pair"] == p["id"]:
+        if p["id"] in self._runs:
             QMessageBox.information(dlg, "Rückgängig", "Gerade läuft ein Abgleich dieses Paars – bitte kurz warten.")
             return
-        if h["loser"] == "r" and not self._can_run(p):
-            QMessageBox.information(dlg, "Rückgängig", f"Dafür bitte mit „{p['profile']}“ verbinden.")
+        if h["loser"] == "r" and self.links.backend(p["profile"]) is None:
+            self.links.want(p["profile"], now=True)
+            QMessageBox.information(dlg, "Rückgängig", f"Verbindung zu „{p['profile']}“ wird aufgebaut – bitte gleich "
+                                    "noch einmal versuchen.")
             return
         lost = "PC" if h["loser"] == "l" else "Server"
         if QMessageBox.question(dlg, "Rückgängig", f"„{h['rel']}“: die {lost}-Fassung aus dem Papierkorb "
                                 "zurückholen? Die jetzige Fassung dort kommt dafür in den Papierkorb; der nächste "
                                 "Abgleich überträgt die zurückgeholte auf die andere Seite.") != QMessageBox.StandardButton.Yes:
             return
-        backend = self.main.backend
+        backend = self.links.backend(p["profile"])
 
         def job():
             db = StateDB(state_path(p["id"]))
@@ -836,6 +1133,8 @@ class SyncTab(QWidget):
         p = self.pair(pid) if pid else None
         if not p:
             return
+        if is_backup(p):
+            return self._show_versions(p)
         local_trash = Path(p["local"]) / SYNC_DIR / "papierkorb"
         remote_trash = posixpath.join(p["remote"], SYNC_DIR, "papierkorb")
         box = QMessageBox(self)
@@ -852,7 +1151,7 @@ class SyncTab(QWidget):
         b_srv = box.addButton("Server-Papierkorb zeigen", QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Close)
         b_pc.setEnabled(local_trash.is_dir())
-        b_srv.setEnabled(self._can_run(p))
+        b_srv.setEnabled(self.links.is_main(p["profile"]))
         box.exec()
         if box.clickedButton() is b_pc:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(local_trash)))

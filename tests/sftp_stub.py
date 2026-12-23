@@ -154,12 +154,37 @@ class _Server(paramiko.ServerInterface):
 
         def run():
             import subprocess
+            p = None
             try:
-                p = subprocess.run(["bash", "-c", command.decode("utf-8", "surrogateescape")],
-                                   capture_output=True, timeout=600)
-                channel.sendall(p.stdout)
-                if p.stderr:
-                    channel.sendall_stderr(p.stderr)
+                p = subprocess.Popen(["bash", "-c", command.decode("utf-8", "surrogateescape")],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     start_new_session=True)
+
+                def pump(src, send):                 # laufend senden – für Live-Protokolle
+                    while data := os.read(src.fileno(), 65536):
+                        send(data)
+
+                def pump_safe(src, send):
+                    try:
+                        pump(src, send)
+                    except Exception:  # noqa: BLE001 – Gegenseite hat geschlossen
+                        pass
+
+                ts = [threading.Thread(target=pump_safe, args=a, daemon=True)
+                      for a in ((p.stdout, channel.sendall), (p.stderr, channel.sendall_stderr))]
+                for t in ts:
+                    t.start()
+                while p.poll() is None:
+                    if channel.closed:               # wie sshd: Kanal zu → Prozess beenden
+                        os.killpg(p.pid, 15)
+                        p.wait(5)
+                        return
+                    try:
+                        p.wait(0.02)
+                    except subprocess.TimeoutExpired:
+                        pass
+                for t in ts:
+                    t.join(10)
                 channel.send_exit_status(p.returncode)
             except Exception:  # noqa: BLE001
                 try:
@@ -201,7 +226,10 @@ class StubServer:
             t = paramiko.Transport(conn)
             t.add_server_key(self.key)
             t.set_subsystem_handler("sftp", SFTPServer, _SFTP)
-            t.start_server(server=_Server())
+            try:
+                t.start_server(server=_Server())
+            except Exception:  # noqa: BLE001 – Gegenseite hat gleich wieder aufgelegt
+                continue
             self.transports.append(t)
 
     def client(self) -> paramiko.SSHClient:

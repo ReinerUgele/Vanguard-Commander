@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import decide_py
 
-ABI = 1
+ABI = 2
 _rs = None
 _why = ""
 if os.environ.get("VANGUARD_SYNC_CORE", "").strip().lower() == "python":
@@ -61,13 +61,13 @@ def rust_rules(patterns: list[str], markers: list[dict]):
 
 
 # ----------------------------------------------------------------------------------------- PC-Seite
-def list_local(root: Path, rules) -> tuple[dict, set] | None:
+def list_local(root: Path, rules) -> tuple[dict, set, set] | None:
     """PC-Ordner auflisten (Rust). None = Python-Fassung benutzen."""
     rr = rules.rust() if _rs else None
     if rr is None:
         return None
-    files, busy = _rs.list_local(str(root), rr)
-    return {rel: (size, mtime) for rel, size, mtime in files}, set(busy)
+    files, busy, unreadable = _rs.list_local(str(root), rr)
+    return {rel: (size, mtime) for rel, size, mtime in files}, set(busy), set(unreadable)
 
 
 SHA_CHUNK = 64        # zwischen den Paketen wird auf „Abbrechen“ geprüft

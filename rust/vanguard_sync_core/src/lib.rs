@@ -15,7 +15,7 @@ pub mod pattern;
 pub mod rules;
 
 /// Schnittstellen-Version: Die Python-Seite nutzt den Kern nur, wenn sie dazu passt.
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 2;
 
 #[cfg(feature = "python")]
 mod py {
@@ -72,13 +72,13 @@ mod py {
         }
     }
 
-    /// PC-Ordner auflisten: ([(rel, Größe, Zeit)], [geöffnete Datenbanken])
+    /// PC-Ordner auflisten: ([(rel, Größe, Zeit)], [geöffnete Datenbanken], [nicht lesbar])
     #[pyfunction]
     #[allow(clippy::type_complexity)]
-    fn list_local(py: Python<'_>, root: PathBuf, rules: &Rules) -> (Vec<(String, i64, f64)>, Vec<String>) {
+    fn list_local(py: Python<'_>, root: PathBuf, rules: &Rules) -> (Vec<(String, i64, f64)>, Vec<String>, Vec<String>) {
         let r = &rules.0;
         let out = py.allow_threads(|| local::list_local(&root, r));
-        (out.files, out.busy)
+        (out.files, out.busy, out.unreadable)
     }
 
     #[pyfunction]

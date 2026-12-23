@@ -394,6 +394,7 @@ class TerminalSession(QWidget):
         self.chan = None
         self.reader: ShellReader | None = None
         self.label = "neu"
+        self.pending = ""            # Befehl, der gleich nach dem Start eingegeben wird
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         self.term = TerminalWidget(font_size, masker=masker)
@@ -457,7 +458,7 @@ class TerminalTab(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(6, 6, 6, 6)
         bar = QHBoxLayout()
-        bar.addWidget(button("➕ Neues Terminal", self.new_session, bg="#2e7d32", fg="#ffffff",
+        bar.addWidget(button("➕ Neues Terminal", lambda: self.new_session(), bg="#2e7d32", fg="#ffffff",
                              tip="Weitere Sitzung als Reiter (Strg+Umschalt+T)"))
         bar.addWidget(button("🔄 Neu verbinden", self.restart_current, bg="#3e4451",
                              tip="Aktuelle Sitzung neu starten"))
@@ -479,7 +480,7 @@ class TerminalTab(QWidget):
         self.sessions.tabCloseRequested.connect(self.close_session)
         self.sessions.currentChanged.connect(lambda _i: self._update_status())
         v.addWidget(self.sessions)
-        QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(self.new_session)
+        QShortcut(QKeySequence("Ctrl+Shift+T"), self).activated.connect(lambda: self.new_session())
         QShortcut(QKeySequence("Ctrl+Shift+W"), self).activated.connect(
             lambda: self.close_session(self.sessions.currentIndex()))
 
@@ -520,7 +521,11 @@ class TerminalTab(QWidget):
             return None
         return conn
 
-    def new_session(self) -> None:
+    def run_in_new(self, command: str) -> None:
+        """Neue Sitzung öffnen und gleich einen Befehl darin starten (z. B. Shell in einem Container)."""
+        self.new_session(command)
+
+    def new_session(self, command: str = "") -> None:
         conn = self._conn()
         if conn is None:
             return
@@ -528,7 +533,8 @@ class TerminalTab(QWidget):
         sess.state_changed.connect(lambda s=sess: self._session_changed(s))
         idx = self.sessions.addTab(sess, "…")
         self.sessions.setCurrentIndex(idx)
-        QTimer.singleShot(0, lambda: self._start_session(sess))  # erst nach dem Layout (richtige Größe)
+        sess.pending = command
+        QTimer.singleShot(0, lambda: sess.is_running() or self._start_session(sess))  # erst nach dem Layout (richtige Größe)
 
     def _start_session(self, sess: TerminalSession) -> None:
         conn = self._conn()
@@ -539,6 +545,9 @@ class TerminalTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             self.status.setText(f"Fehler: {exc}")
             return
+        if sess.pending:
+            command, sess.pending = sess.pending, ""
+            sess.send(command.encode("utf-8") + b"\r")
         sess.term.setFocus()
 
     def restart_current(self) -> None:

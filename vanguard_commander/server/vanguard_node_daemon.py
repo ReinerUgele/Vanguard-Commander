@@ -47,7 +47,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-VERSION = "5.2.1"
+VERSION = "5.2.2"
 PROTOCOL = 5
 
 
@@ -364,7 +364,13 @@ def act_scan(hdr: dict) -> dict:
         raise RequestError(f"Kein Ordner: {path}")
     base = posixpath.basename(path.rstrip("/")) or "root"
     files, dirs = [], [base]
-    for root, dnames, fnames in os.walk(path, followlinks=False):
+    unreadable: list[str] = []               # was hier fehlt, gilt beim Sync nicht als gelöscht
+
+    def unread(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            unreadable.append(exc.filename or path)
+
+    for root, dnames, fnames in os.walk(path, onerror=unread, followlinks=False):
         rel_root = posixpath.relpath(root, path)
         prefix = base if rel_root == "." else f"{base}/{rel_root}"
         for d in dnames:
@@ -373,14 +379,17 @@ def act_scan(hdr: dict) -> dict:
             full = posixpath.join(root, f)
             try:
                 st = os.lstat(full)
+            except FileNotFoundError:
+                continue
             except OSError:
+                unreadable.append(full)
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
             files.append({"full": full, "rel": f"{prefix}/{f}", "size": st.st_size, "mtime": int(st.st_mtime)})
             if len(files) >= SCAN_LIMIT:
                 raise RequestError(f"Mehr als {SCAN_LIMIT} Dateien – bitte kleineren Ordner wählen")
-    return {"status": "OK", "files": files, "dirs": dirs}
+    return {"status": "OK", "files": files, "dirs": dirs, "unreadable": unreadable[:1000]}
 
 
 def act_mkdir(hdr: dict) -> dict:

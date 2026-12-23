@@ -52,21 +52,38 @@ pub fn abs_path(root: &Path, rel: &str) -> PathBuf {
 pub struct Listing {
     pub files: Vec<(String, i64, f64)>,
     pub busy: Vec<String>,
+    /// Ordner/Dateien, die sich nicht lesen ließen ("" = der Startordner selbst). Fehlen sie in `files`, heißt das
+    /// NICHT, dass sie gelöscht wurden.
+    pub unreadable: Vec<String>,
 }
 
 /// Wie os.walk: oben beginnen, Verknüpfungen nicht folgen, unlesbare Unterordner still auslassen.
 pub fn list_local(root: &Path, rules: &Rules) -> Listing {
     let mut files = vec![];
+    let mut unreadable: Vec<String> = vec![];
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut busy: HashSet<String> = HashSet::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel_dir)) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(e) => {
+                if rel_dir.is_empty() || !gone(&e) {
+                    unreadable.push(rel_dir.clone());
+                }
+                continue;
+            }
         };
         let mut dirs: Vec<(String, PathBuf, bool)> = vec![]; // name, Pfad, Verknüpfung?
         let mut names: Vec<(String, PathBuf)> = vec![];
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => {
+                    unreadable.push(rel_dir.clone()); // Auflistung unvollständig
+                    break;
+                }
+            };
             let name = match entry.file_name().into_string() {
                 Ok(n) => n,
                 Err(_) => continue, // Name nicht als Unicode darstellbar – Python würde ihn auch nicht sauber führen
@@ -74,7 +91,12 @@ pub fn list_local(root: &Path, rules: &Rules) -> Listing {
             let path = entry.path();
             let ft = match entry.file_type() {
                 Ok(f) => f,
-                Err(_) => continue,
+                Err(e) => {
+                    if !gone(&e) {
+                        unreadable.push(if rel_dir.is_empty() { name } else { format!("{}/{}", rel_dir, name) });
+                    }
+                    continue;
+                }
             };
             // os.walk: is_dir() folgt Verknüpfungen – eine Verknüpfung auf einen Ordner zählt als Ordner
             let is_dir = if ft.is_symlink() { fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false) } else { ft.is_dir() };
@@ -109,7 +131,12 @@ pub fn list_local(root: &Path, rules: &Rules) -> Listing {
             }
             let md = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
-                Err(_) => continue,
+                Err(e) => {
+                    if !gone(&e) {
+                        unreadable.push(rel);
+                    }
+                    continue;
+                }
             };
             if !md.file_type().is_file() {
                 continue; // Verknüpfungen und Sonderdateien nie
@@ -123,7 +150,9 @@ pub fn list_local(root: &Path, rules: &Rules) -> Listing {
     }
     let mut busy: Vec<String> = busy.into_iter().collect();
     busy.sort();
-    Listing { files, busy }
+    unreadable.sort();
+    unreadable.dedup();
+    Listing { files, busy, unreadable }
 }
 
 fn sha_file(path: &Path) -> Option<String> {

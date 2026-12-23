@@ -10,12 +10,15 @@ Bausteine:
 * :mod:`.state`  – SQLite je Paar: Stand beim letzten Abgleich (Größe, Zeit, SHA-256 je Seite) + Protokoll
 * :mod:`.excludes` – was nicht übertragen wird: Gruppen (default_excludes.json), eigene Muster, .gitignore
 * :mod:`.sides`  – eine Seite: lokaler Ordner oder Ordner auf einem Server (über SSH/Daemon)
+* :mod:`.relay`  – Sicherung von Server zu Server (über einen Zwischenordner auf dem PC)
 * :mod:`.engine` – Drei-Wege-Vergleich, Plan, Notbremse, Ausführen mit Prüfsummen
 """
 
 from .engine import PairConfig, SyncEngine, SyncPlan, conflict_name  # noqa: F401
 from .excludes import Rules, load_groups  # noqa: F401
+from .relay import RelaySource, RelayTarget  # noqa: F401
 from .sides import LocalSide, RemoteSide  # noqa: F401
 from .state import StateDB  # noqa: F401
 
-__all__ = ["PairConfig", "SyncEngine", "SyncPlan", "conflict_name", "LocalSide", "RemoteSide", "StateDB", "Rules", "load_groups"]
+__all__ = ["PairConfig", "SyncEngine", "SyncPlan", "conflict_name", "LocalSide", "RemoteSide", "RelaySource",
+           "RelayTarget", "StateDB", "Rules", "load_groups"]

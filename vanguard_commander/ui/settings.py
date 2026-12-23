@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The Vanguard Commander Authors (siehe AUTHORS)
-"""Einstellungen: Profile, SSH-Schlüssel, Passwort-Tresor, eigene Befehle."""
+"""Einstellungen: Profile, SSH-Schlüssel, Passwort-Tresor, eigene Befehle, Hintergrund und Autostart."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import keys, paths, remember
-from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile
+from .. import autostart, keys, paths, remember
+from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile, rename_profile_in_pairs
 from ..vault import FIELD_LABELS, VaultError
 from .dialogs import MasterPasswordDialog, PasswordDialog
 from .theme import button_style, GREEN, GREY, YELLOW, button
@@ -36,6 +36,7 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._profiles_tab(), "🌐 Profile")
         self.tabs.addTab(self._commands_tab(), "⚡ Eigene Befehle")
         self.tabs.addTab(self._vault_tab(), "🔐 Tresor")
+        self.tabs.addTab(self._general_tab(), "🛠 Allgemein")
         lay.addWidget(self.tabs)
         bar = QHBoxLayout()
         bar.addWidget(QLabel(f"<span style='color:{GREY};'>Ablage: {paths.config_dir()}</span>"))
@@ -594,6 +595,77 @@ class SettingsDialog(QDialog):
         self._vault_refresh()
         return w
 
+    # ================================================================== Allgemein
+    def _general_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+
+        def head(text):
+            lab = QLabel(f"<b>{text}</b>")
+            lab.setStyleSheet("margin-top: 10px;")
+            v.addWidget(lab)
+
+        def check(text, key, tip):
+            c = QCheckBox(text)
+            c.setChecked(bool(self.data.get(key)))
+            c.setToolTip(tip)
+            v.addWidget(c)
+            return c
+
+        tray = self.main.tray.available
+        head("Sync und Sicherungen")
+        self.g_bg = check("Sync-Paare verbinden sich selbst mit ihrem Server", "sync_background",
+                          "An: Alle Paare laufen, egal welcher Server oben gewählt ist.\n"
+                          "Aus: Ein Paar läuft nur, wenn du mit seinem Server verbunden bist.")
+        self.g_notify = check("Melden, wenn neue Dateien kommen oder etwas zu entscheiden ist", "notify",
+                              "Meldungen erscheinen neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest.")
+        self.g_notify.setEnabled(tray)
+        head("Hintergrund")
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Beim Schließen des Fensters:"))
+        self.g_close = QComboBox()
+        for key, label in (("ask", "fragen (wenn ein Sync läuft)"), ("tray", "als Symbol neben der Uhr weiterlaufen"),
+                           ("quit", "beenden")):
+            self.g_close.addItem(label, key)
+        self.g_close.setCurrentIndex(max(0, self.g_close.findData(self.data.get("close_action"))))
+        self.g_close.setEnabled(tray)
+        row.addWidget(self.g_close)
+        row.addStretch()
+        v.addLayout(row)
+        self.g_auto = QCheckBox("Mit dem Rechner starten")
+        try:
+            self.g_auto.setChecked(autostart.is_enabled())
+        except OSError:
+            self.g_auto.setEnabled(False)
+        self.g_auto.setToolTip("Nur für dein Benutzerkonto. Unter Windows auch im Task-Manager → Autostart zu sehen.")
+        v.addWidget(self.g_auto)
+        self.g_min = check("Dabei nur das Symbol neben der Uhr zeigen", "start_minimized", "Das Fenster öffnet sich per Klick "
+                           "auf das Symbol.")
+        self.g_min.setEnabled(tray and self.g_auto.isChecked())
+        self.g_auto.toggled.connect(lambda on: self.g_min.setEnabled(on and tray))
+        if not tray:
+            v.addWidget(QLabel(f"<span style='color:{GREY};'>Dieser Desktop hat keinen Symbolbereich – Meldungen und das "
+                               "Weiterlaufen im Hintergrund gibt es hier nicht.</span>"))
+        head("Neue Versionen")
+        self.g_upd = check("Einmal am Tag bei GitHub nach einer neuen Version sehen", "check_updates",
+                           "Es wird nur nachgesehen und nie etwas heruntergeladen. Dabei werden keine Daten übertragen.")
+        row = QHBoxLayout()
+        row.addWidget(button("🔎 Jetzt nachsehen", lambda: self.main.check_updates(manual=True, parent=self), bg="#2c313a"))
+        row.addStretch()
+        v.addLayout(row)
+        v.addStretch()
+        return w
+
+    def _store_general(self) -> None:
+        self.data.update(sync_background=self.g_bg.isChecked(), notify=self.g_notify.isChecked(),
+                         close_action=self.g_close.currentData(), start_minimized=self.g_min.isChecked(),
+                         check_updates=self.g_upd.isChecked())
+        try:
+            if self.g_auto.isEnabled() and self.g_auto.isChecked() != autostart.is_enabled():
+                (autostart.enable if self.g_auto.isChecked() else autostart.disable)()
+        except OSError as exc:
+            QMessageBox.warning(self, "Autostart", f"Konnte den Autostart nicht ändern: {exc}")
+
     def _vault_refresh(self):
         vt = self.main.vault
         if not vt.exists():
@@ -660,6 +732,14 @@ class SettingsDialog(QDialog):
                 return
         cmds = self._cmd_all()
         self.data["custom_commands"] = cmds
+        self._store_general()
+        # Was sich geändert hat, während der Dialog offen war (Sync pausiert, Update-Prüfung), nicht zurückdrehen
+        live = self.main.config.data
+        self.data["sync_pairs"] = live.get("sync_pairs", [])
+        for key in ("update_checked", "update_skipped"):
+            self.data[key] = live.get(key, self.data.get(key))
+        for old, new in self.renames:
+            rename_profile_in_pairs(self.data["sync_pairs"], old, new)
         if self.data.get("active_profile") not in self.data["profiles"]:
             self.data["active_profile"] = next(iter(self.data["profiles"]), "")
         self.main.config.data = self.data

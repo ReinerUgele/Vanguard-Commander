@@ -36,6 +36,17 @@ PROFILE_TEMPLATE: dict[str, Any] = {
 
 DEFAULT_CUSTOM_COMMANDS = DEFAULT_COMMANDS
 
+# Einstellungen → Allgemein
+APP_DEFAULTS: dict[str, Any] = {
+    "sync_background": True,       # Sync-Paare verbinden sich selbst mit ihrem Server
+    "notify": True,                # Meldungen (neue Dateien, Konflikte, Fehler)
+    "close_action": "ask",         # Fenster schließen: ask | tray (im Hintergrund weiter) | quit
+    "start_minimized": True,       # Autostart: nur das Symbol neben der Uhr zeigen
+    "check_updates": True,         # einmal am Tag bei GitHub nach einer neuen Version sehen
+    "update_checked": 0,           # Zeitpunkt der letzten Prüfung
+    "update_skipped": "",          # diese Version nicht mehr melden
+}
+
 
 # Vorlagen für „➕ Neu“: (Anzeige, Profilname, Werte, Hinweis). Gerade bei NAS-Geräten ist der SSH-Benutzer oft
 # nicht der eigene Name – das ist die häufigste Ursache für „Anmeldung abgelehnt“.
@@ -126,7 +137,8 @@ def clean_host(raw: str) -> tuple[str, int | None]:
 
 
 SYNC_DIRECTIONS = ("both", "up", "down")
-SYNC_TRIGGERS = ("change", "interval", "manual")
+SYNC_TRIGGERS = ("change", "interval", "manual", "online")
+KEEP_FOREVER = 36500          # Papierkorb-Frist „immer behalten“ (Tage)
 SYNC_DEFAULT_MIN = 5          # Takt: Voreinstellung nicht unter 5 Minuten
 
 
@@ -138,10 +150,17 @@ def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
     local = str(raw.get("local") or "").strip()
     remote = str(raw.get("remote") or "").strip().rstrip("/") or "/"
     profile = str(raw.get("profile") or "").strip()
-    if not (pid and local and profile and remote.startswith("/")):
+    source = str(raw.get("source_profile") or "").strip()      # Sicherung Server → Server; leer = von diesem PC
+    backup = raw.get("kind") == "backup"
+    if not (pid and local and profile and remote.startswith("/")) or (source and not (backup and local.startswith("/"))):
         return None
+    if backup:                    # Sicherung: nur hin, nie löschen – egal, was sonst in der Datei steht
+        raw = {**raw, "direction": "up", "propagate_deletes": False, "conflict": "source", "initial": "merge",
+               "resend_missing": True}
     return {
         "id": pid,
+        "kind": "backup" if backup else "sync",
+        "source_profile": source,
         "name": str(raw.get("name") or "").strip() or Path(local).name or pid,
         "local": local,
         "profile": profile,
@@ -157,7 +176,7 @@ def normalize_sync_pair(raw: Any) -> dict[str, Any] | None:
         "conflict": (raw.get("conflict") if raw.get("conflict") in
                      (("copy", "source") if raw.get("direction") in ("up", "down") else ("copy", "remote", "local", "ask"))
                      else "copy"),
-        "trash_days": max(0, min(365, _as_int(raw.get("trash_days"), 30))),
+        "trash_days": max(0, min(KEEP_FOREVER, _as_int(raw.get("trash_days"), 30))),
         "resend_missing": bool(raw.get("resend_missing", True)),
         # Ausnahme-Gruppen (None = Voreinstellung der Gruppen), .gitignore der Quelle übernehmen
         "exclude_groups": ([str(x) for x in raw["exclude_groups"] if str(x).strip()]
@@ -194,16 +213,46 @@ def sync_overlap(pair: dict[str, Any], others: list[dict[str, Any]],
         host = clean_host(prof.get("host", ""))[0].lower() if prof.get("host") else ""
         return host or f"profil:{p.get('profile')}"
 
-    loc = _norm_local(pair["local"])
-    rem = pair["remote"].rstrip("/") or "/"
+    def remote_dirs(p) -> list[tuple[str, str, bool]]:
+        """[(Server, Ordner, wird nur gelesen)]"""
+        out = [(server(p), p["remote"].rstrip("/") or "/", False)]
+        if p.get("source_profile"):
+            out.append((server({"profile": p["source_profile"]}), p["local"].rstrip("/") or "/", True))
+        return out
+
+    def is_backup(p) -> bool:
+        return p.get("kind") == "backup"
+
+    if pair.get("source_profile") and _hit(remote_dirs(pair)):
+        return pair, "Server (Quelle und Ziel)"
     for o in others:
         if o.get("id") == pair.get("id"):
             continue
-        if _nested(loc, _norm_local(o["local"]), os.sep):
+        # Eine Sicherung liest ihre Quelle nur – derselbe Ordner darf zugleich synchronisiert oder mehrfach
+        # gesichert werden. Schreiben dürfen zwei Paare nie in denselben Ordner.
+        if not pair.get("source_profile") and not o.get("source_profile") and not is_backup(pair) and \
+                not is_backup(o) and _nested(_norm_local(pair["local"]), _norm_local(o["local"]), os.sep):
             return o, "PC"
-        if server(o) == server(pair) and _nested(rem, o["remote"].rstrip("/") or "/", "/"):
-            return o, "Server"
+        for a in remote_dirs(pair):
+            for b in remote_dirs(o):
+                if not (a[2] or b[2]) and a[0] == b[0] and _nested(a[1], b[1], "/"):
+                    return o, "Server"
     return None
+
+
+def _hit(dirs: list[tuple[str, str, bool]]) -> bool:
+    return len(dirs) == 2 and dirs[0][0] == dirs[1][0] and _nested(dirs[0][1], dirs[1][1], "/")
+
+
+def rename_profile_in_pairs(pairs: list[dict[str, Any]], old: str, new: str) -> int:
+    """Profil umbenannt → die Sync-Paare ziehen mit (sonst warten sie für immer auf einen Server, den es nicht gibt)."""
+    n = 0
+    for p in pairs:
+        for key in ("profile", "source_profile"):
+            if p.get(key) == old:
+                p[key] = new
+                n += 1
+    return n
 
 
 def _as_int(value: Any, default: int) -> int:
@@ -258,6 +307,7 @@ class AppConfig:
             "terminal_font_size": _as_int(raw.get("terminal_font_size"), 11),
             "auto_refresh": bool(raw.get("auto_refresh", True)),
             "sync_pairs": [p for p in (normalize_sync_pair(x) for x in raw.get("sync_pairs") or []) if p],
+            **{k: (raw[k] if isinstance(raw.get(k), type(v)) else v) for k, v in APP_DEFAULTS.items()},
         }
 
     @staticmethod
