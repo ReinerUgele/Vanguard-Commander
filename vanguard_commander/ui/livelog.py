@@ -7,6 +7,7 @@ Mehrere Fenster gleichzeitig möglich. Schließen beendet den Prozess auf dem Se
 
 from __future__ import annotations
 
+import html
 import codecs
 
 from PyQt6.QtCore import Qt
@@ -15,7 +16,7 @@ from PyQt6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, 
 
 from ..i18n import tr
 from ..serverinfo import strip_ansi
-from .theme import GREEN, GREY, RED, YELLOW, button
+from .theme import GREEN, GREY, RED, YELLOW, button, css
 from .workers import error_text
 
 
@@ -52,16 +53,16 @@ class LiveLogWindow(QDialog):
         self.view.setMaximumBlockCount(20000)
         self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.view.setFont(QFont("Consolas", 10))
-        self.view.setStyleSheet("background-color: #14161a;")
+        self.view.setStyleSheet(css("background-color: #14161a;"))
         v.addWidget(self.view)
-        hint = QLabel(f"<span style='color:{GREY};'>$ {cmd}</span>")
+        hint = QLabel(f"<span style='color:{GREY};'>$ {html.escape(cmd)}</span>")
         hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(hint)
         self._pending = ""
         self.start()
 
     def _set_status(self, text: str, color: str):
-        self.status.setText(f"<span style='color:{color};'>{text}</span>")
+        self.status.setText(f"<span style='color:{color};'>{html.escape(text)}</span>")
 
     def start(self):
         if self.backend is None or self.conn is not self.main.conn:
@@ -141,7 +142,7 @@ class LiveLogWindow(QDialog):
     def closeEvent(self, ev):
         # Bei Aktionen (Aktualisieren, Aufräumen …) würde Schließen mittendrin abbrechen – bei Protokollen egal
         if self.task is not None and self.on_finished is not None:
-            from PyQt6.QtWidgets import QMessageBox
+            from .msgbox import QMessageBox
             if QMessageBox.question(self, tr("Läuft noch"), tr("Der Befehl läuft noch. Wirklich mittendrin abbrechen?")) != \
                     QMessageBox.StandardButton.Yes:
                 ev.ignore()

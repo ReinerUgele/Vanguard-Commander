@@ -20,6 +20,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from ..i18n import tr
 from .. import deploy, paths, remember
 from ..backends import SshBackend
+from ..config import with_jump
 from ..ssh import AuthNeeded, AuthRejected, HostKeyChanged, HostKeyUnknown, SshConnection
 from ..vault import VaultError
 from .theme import BLUE, GREY, YELLOW
@@ -71,6 +72,17 @@ class Links(QObject):
         ln.last_used = time.time()
         return ln.backend
 
+    def state(self, name: str) -> str:
+        """aus | verbindet | bereit | offline | wartet"""
+        if self.backend(name) is not None:
+            return "bereit"
+        ln = self._links.get(name)
+        return ln.state if ln is not None else "aus"
+
+    def reason(self, name: str) -> str:
+        ln = self._links.get(name)
+        return ln.reason if ln is not None else ""
+
     def status(self, name: str) -> tuple[str, str]:
         """Kurzer Hinweis für die Statusspalte, wenn (noch) keine Verbindung da ist."""
         if name not in self.main.config.profiles:
@@ -107,10 +119,13 @@ class Links(QObject):
                 return
         elif time.time() < ln.next_try and not now:
             return
-        prof = dict(m.config.profile(name))
         try:
+            prof = with_jump(name, m.config.profiles)
             creds = self._creds(name, prof)
-        except _Waiting as w:
+            if prof.get("jump"):
+                creds["jump_creds"] = self.jump_creds(prof)
+        except (_Waiting, ValueError) as w:
+            w = w if isinstance(w, _Waiting) else _Waiting(str(w))
             self._set(ln, "wartet", str(w), w.kind)
             return
         ln.state = "verbindet"
@@ -142,6 +157,14 @@ class Links(QObject):
         except _Waiting:
             kp = ""                                             # oft reicht der Schlüssel oder der SSH-Agent
         return {"key_passphrase": kp} if kp else {}
+
+    def jump_creds(self, prof: dict) -> dict[str, dict]:
+        """Zugangsdaten aller Sprungserver auf dem Weg – ohne Rückfrage."""
+        out = {}
+        while prof.get("_jump"):
+            name, prof = prof["_jump"]
+            out[name] = self._creds(name, prof)
+        return out
 
     def quiet_secret(self, name: str, field: str) -> str:
         """Gespeichertes Passwort ohne jede Rückfrage."""

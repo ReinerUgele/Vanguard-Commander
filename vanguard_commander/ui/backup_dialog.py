@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPlainTextEdit, QVBoxLayout,
+    QPlainTextEdit, QVBoxLayout,
 )
 
 from ..i18n import tr
@@ -19,6 +19,7 @@ from .. import protocol
 from ..config import KEEP_FOREVER, normalize_sync_pair, sync_overlap
 from ..sync.excludes import default_group_ids
 from .sync_dialog import RemoteFolderDialog, wait_for_backend
+from .msgbox import QMessageBox
 from .theme import GREEN, GREY, button
 
 EVERY = [(6 * 60, tr("höchstens alle 6 Stunden")), (12 * 60, tr("höchstens alle 12 Stunden")), (24 * 60, tr("höchstens einmal am Tag")),

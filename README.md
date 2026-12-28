@@ -62,6 +62,16 @@ available, deploys a small signed helper daemon on the server automatically. Wit
   28 ready-made presets (system, maintenance, Docker, network, security)
 * **UFW firewall** tab, **encrypted password vault** (AES-256-GCM) with optional "remember on this computer"
 * **Privacy mode** 🕶️ (Ctrl+Shift+P) – hides server names, IPs, user names and local paths, ready for screenshots
+* **Image preview** – JPEG, PNG, GIF, WebP, TIFF (also 16 bit) and **camera RAW** (CR3, CR2, NEF, ARW, DNG, RAF …), local and
+  directly on the server: browse a folder with the arrow keys, zoom, camera data. Only the embedded preview of a RAW file is
+  transferred, usually less than 1 MB
+* **Server tab** 🩺 – history curves for CPU, RAM, disk and load; a read-only **security check** (SSH, open ports, firewall,
+  updates, certificates); **cron jobs** in plain words; **database dumps** (PostgreSQL, MySQL/MariaDB, MongoDB, SQLite), also
+  scheduled; **port forwarding** to databases and web interfaces
+* **Warnings** – disk full, container crashed, server unreachable, backup overdue
+* **Jump host** support, import from `~/.ssh/config`, **one command on several servers**
+* **Archives and permissions** – pack and unpack on the server, permissions and owner in a dialog
+* **Settings backup** – daily copies, export and import; **dark and light** theme
 * **English and German** user interface
 * Keyboard driven – press **F1** for all shortcuts
 
@@ -116,7 +126,7 @@ The folder-sync decisions (exclusions, local listing, SHA-256, per-file decision
 sure both always give the same result. The build scripts and GitHub Actions compile the Rust core automatically.
 
 Executables (PyInstaller): `build\build_windows.bat`, `build/build_macos.sh`, `build/build_linux.sh`.
-GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.6.0-beta2`
+GitHub Actions builds all platforms: **Actions → Build → Run workflow**; pushing a tag like `v6.7.0-beta2`
 creates a release with all files attached.
 
 Settings live outside the program folder (`%APPDATA%\VanguardCommander`, `~/Library/Application Support/

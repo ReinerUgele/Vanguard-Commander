@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 
-from .i18n import tr
+from .i18n import tr, tr_msg
 
 RESUME_MIN = 8 * 1024 * 1024        # kleinere Reste lohnen das Liegenlassen nicht
 SMALL_FILE = 16 * 1024 * 1024
@@ -326,6 +326,14 @@ def remote_index(backend, rdest: str, dir_names: list[str]) -> dict[str, tuple[i
 
 
 # ============================================================================ Herunterladen
+def _bad_name(rel: str) -> str:
+    """Namen kommen vom Server. Einer wie „..\\..\\x“ ist unter Linux erlaubt, unter Windows aber ein Weg aus dem
+    Zielordner heraus. Rückgabe: Grund oder ''."""
+    from .sync.engine import windows_name_problem
+    from .sync.sides import unsafe_rel
+    return unsafe_rel(rel) or (windows_name_problem(rel) if os.name == "nt" else "")
+
+
 def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same: bool = False,
                  move: bool = False) -> dict:
     """move=True: jede Server-Datei wird gelöscht, sobald sie vollständig hier ist; danach leere Ordner."""
@@ -341,11 +349,18 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
             remote_dirs += [posixpath.join(parent, rel) for rel in d]
         else:
             files.append({"full": e["full"], "rel": e["name"], "size": e.get("size", 0), "mtime": e.get("mtime")})
+    refused: list[str] = []
     for d in dirs:
+        if why := _bad_name(d):
+            refused.append(tr("Ordner {0}: {1}", d, tr("Name hier nicht möglich ({0}) – nicht übertragen", tr_msg(why))))
+            continue
         (local_dir / d).mkdir(parents=True, exist_ok=True)
     skipped = 0
     plan = []
     for f in files:
+        if why := _bad_name(f["rel"]):
+            refused.append(f"{f['rel']}: " + tr("Name hier nicht möglich ({0}) – nicht übertragen", tr_msg(why)))
+            continue
         target = local_dir / f["rel"]
         size = max(0, int(f.get("size") or 0))
         if skip_same:
@@ -377,6 +392,7 @@ def download_job(backend, entries: list[dict], local_dir: Path, task, skip_same:
         return resumed
 
     errors, resumed = _run(plan, task, total, one, _batch(backend), backend)
+    errors = refused + errors
     if move and remote_dirs:
         try:
             backend.remove_empty_dirs(sorted(set(remote_dirs), key=lambda d: d.count("/"), reverse=True))

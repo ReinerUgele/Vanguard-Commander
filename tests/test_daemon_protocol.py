@@ -79,6 +79,14 @@ class DaemonTest(unittest.TestCase):
         from vanguard_commander.deploy import bundled_daemon
         self.assertEqual(info["version"], bundled_daemon()[1])
 
+    def test_read_range(self):
+        """Bildvorschau: genau ein Ausschnitt, auch bei Binärdaten und seltsamen Namen."""
+        data = os.urandom(3_000_000)
+        f = self.tmp / "-bild ä'\"$x.cr3"
+        f.write_bytes(data)
+        for off, n in ((0, 10), (1_234_567, 700_000), (2_999_990, 100), (5_000_000, 10)):
+            self.assertEqual(self.backend.read_range(str(f), off, n), data[off:off + n])
+
     def test_exec_shell_features(self):
         # Pipes, &&, Umleitung, Variablen und stderr – alles, was früher nicht ging
         res = self.backend.exec("echo hallo | tr a-z A-Z && X=7; echo $X; echo fehler >&2; exit 3", timeout=20)

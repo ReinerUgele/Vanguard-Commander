@@ -9,8 +9,10 @@ Bytes scheitern (simulierter Verbindungsabbruch).
 from __future__ import annotations
 
 import os
+import select
 import socket
 import threading
+import time
 
 import paramiko
 from paramiko import SFTPAttributes, SFTPHandle, SFTPServer, SFTPServerInterface
@@ -147,6 +149,46 @@ class _Server(paramiko.ServerInterface):
     def check_channel_request(self, kind, chanid):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
+    def check_channel_direct_tcpip_request(self, chanid, origin, destination):
+        """Weiterleitungen und Sprungserver: wirklich zum Ziel verbinden und die Daten durchreichen."""
+        try:
+            sock = socket.create_connection(destination, timeout=5)
+        except OSError:
+            return paramiko.OPEN_FAILED_CONNECT_FAILED
+
+        def run():
+            for _ in range(100):
+                chan = next((c for c in self.transport._channels.values() if c.get_id() == chanid), None)
+                if chan is not None and chan.active:
+                    break
+                time.sleep(0.02)
+            else:
+                sock.close()
+                return
+            try:
+                while True:
+                    ready, _, _ = select.select([chan, sock], [], [], 1)
+                    if chan in ready:
+                        data = chan.recv(65536)
+                        if not data:
+                            break
+                        sock.sendall(data)
+                    if sock in ready:
+                        data = sock.recv(65536)
+                        if not data:
+                            break
+                        chan.sendall(data)
+            except (OSError, EOFError):
+                pass
+            finally:
+                sock.close()
+                try:
+                    chan.close()
+                except (OSError, EOFError):
+                    pass
+        threading.Thread(target=run, daemon=True).start()
+        return paramiko.OPEN_SUCCEEDED
+
     def check_channel_exec_request(self, channel, command):
         """Nur für Tests mit root="/": Befehle laufen echt in bash (wie auf einem Linux-Server)."""
         if not _SFTP.allow_exec:
@@ -227,7 +269,9 @@ class StubServer:
             t.add_server_key(self.key)
             t.set_subsystem_handler("sftp", SFTPServer, _SFTP)
             try:
-                t.start_server(server=_Server())
+                server = _Server()
+                server.transport = t
+                t.start_server(server=server)
             except Exception:  # noqa: BLE001 – Gegenseite hat gleich wieder aufgelegt
                 continue
             self.transports.append(t)

@@ -16,7 +16,7 @@ from PyQt6.QtCore import QEventLoop, Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget,
 )
 
@@ -27,6 +27,7 @@ from ..sync import LocalSide, RemoteSide
 from ..sync.excludes import Rules, default_group_ids, load_groups, parse_gitignore
 from ..sync.sides import SYNC_DIR
 from ..transfer import local_delete_problem
+from .msgbox import QMessageBox, plain
 from .theme import GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
 DIRECTIONS = [("both", tr("⇄ Beidseitig")), ("up", tr("→ Nur hochladen (PC → Server)")),
@@ -106,6 +107,7 @@ class RemoteFolderDialog(QDialog):
         self.list.itemDoubleClicked.connect(lambda it: self.go(it.data(Qt.ItemDataRole.UserRole)))
         v.addWidget(self.list)
         self.info = QLabel("")
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setStyleSheet(f"color: {GREY};")
         v.addWidget(self.info)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -339,6 +341,7 @@ class SyncPairDialog(QDialog):
         self.tree.itemChanged.connect(self._item_toggled)
         v.addWidget(self.tree)
         self.tree_info = QLabel("")
+        self.tree_info.setTextFormat(Qt.TextFormat.PlainText)
         self.tree_info.setWordWrap(True)
         v.addWidget(self.tree_info)
         return w
@@ -369,7 +372,7 @@ class SyncPairDialog(QDialog):
             tip = tr_msg(g.hint or "")
             if g.warn_found:
                 tip = (tip + "\n" if tip else "") + tr("Vorschau warnt, wenn solche Dateien übertragen würden.")
-            it.setToolTip(0, tip)
+            it.setToolTip(0, plain(tip))
             for pat in g.patterns:
                 QTreeWidgetItem(it, [pat, ""])
             for m in g.markers:
@@ -831,7 +834,7 @@ class ConflictDecisionDialog(QDialog):
             for col, side in ((1, "local"), (2, "remote")):
                 if side == newer:
                     row.setForeground(col, QColor(GREEN))
-            row.setToolTip(0, tr_msg(it.get("why", "")))
+            row.setToolTip(0, plain(tr_msg(it.get("why", ""))))
             self.table.addTopLevelItem(row)
             combo = QComboBox()
             for key, label in self.CHOICES:

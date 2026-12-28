@@ -47,7 +47,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-VERSION = "5.2.2"
+VERSION = "5.2.3"
 PROTOCOL = 5
 
 
@@ -67,6 +67,7 @@ REPLAY_WINDOW = 300
 MAX_HEADER = 1024 * 1024
 MAX_CLIENTS = 32
 SOCKET_TIMEOUT = 120
+HELLO_TIMEOUT = 15          # so lange darf die (noch nicht geprüfte) Anfrage höchstens brauchen
 EXEC_DEFAULT_TIMEOUT = 600
 EXEC_MAX_TIMEOUT = 7200
 OUTPUT_LIMIT = 8 * 1024 * 1024
@@ -185,6 +186,14 @@ def check_delete(path: str) -> None:
     check_write(path)
 
 
+def real_target(path: str) -> str:
+    """Verknüpfte Ordner im Pfad auflösen, das letzte Glied nicht: /srv/x/shadow mit /srv/x → /etc ist /etc/shadow.
+    Ohne das griffen die Schutzregeln nur auf den geschriebenen Namen."""
+    if path == "/":
+        return path
+    return posixpath.join(os.path.realpath(posixpath.dirname(path)), posixpath.basename(path))
+
+
 _OWNER_CACHE: dict[tuple[int, int], str] = {}
 
 
@@ -214,6 +223,7 @@ def mkdir_inherit(path: str) -> None:
         cur = posixpath.dirname(cur)
     for d in reversed(missing):
         check_write(d)
+        check_write(real_target(d))
         parent_st = os.stat(posixpath.dirname(d))
         os.mkdir(d, 0o755)
         try:
@@ -305,22 +315,46 @@ def act_exec(hdr: dict) -> dict:
         raise RequestError("Leerer Befehl")
     timeout = max(1, min(int(hdr.get("timeout") or EXEC_DEFAULT_TIMEOUT), EXEC_MAX_TIMEOUT))
     proc = _spawn(cmd, hdr.get("cwd"), stderr=subprocess.PIPE)
-    timed_out = False
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    out, err = bytearray(), bytearray()
+
+    def drain(pipe: Any, buf: bytearray) -> None:
+        # Bis zum Ende lesen, aber nur den Anfang behalten: sonst füllt ein geschwätziger Befehl den Speicher
+        try:
+            while chunk := pipe.read1(CHUNK):
+                if len(buf) <= OUTPUT_LIMIT:
+                    buf.extend(chunk)
+        except (OSError, ValueError):
+            pass
+
+    readers = [threading.Thread(target=drain, args=a, daemon=True) for a in ((proc.stdout, out), (proc.stderr, err))]
+    deadline = time.monotonic() + timeout
+    for r in readers:
+        r.start()
+    for r in readers:
+        r.join(max(0.0, deadline - time.monotonic()))
+    timed_out = any(r.is_alive() for r in readers)
+    if not timed_out:
+        try:
+            proc.wait(max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+    if timed_out:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             pass
-        out, err = proc.communicate()
+        for r in readers:
+            r.join(5)
+        proc.wait()
+    if not any(r.is_alive() for r in readers):
+        proc.stdout.close()
+        proc.stderr.close()
     truncated = len(out) > OUTPUT_LIMIT or len(err) > OUTPUT_LIMIT
     res = {
         "status": "OK",
         "rc": -1 if timed_out else proc.returncode,
-        "stdout": out[:OUTPUT_LIMIT].decode("utf-8", "replace"),
-        "stderr": err[:OUTPUT_LIMIT].decode("utf-8", "replace"),
+        "stdout": bytes(out[:OUTPUT_LIMIT]).decode("utf-8", "replace"),
+        "stderr": bytes(err[:OUTPUT_LIMIT]).decode("utf-8", "replace"),
         "truncated": truncated,
     }
     if timed_out:
@@ -395,6 +429,7 @@ def act_scan(hdr: dict) -> dict:
 def act_mkdir(hdr: dict) -> dict:
     path = abs_path(hdr.get("path"))
     check_write(path)
+    check_write(os.path.realpath(path))
     mkdir_inherit(path)
     return {"status": "OK"}
 
@@ -406,6 +441,7 @@ def act_delete(hdr: dict) -> dict:
     targets = [abs_path(p) for p in raw]
     for t in targets:
         check_delete(t)
+        check_delete(real_target(t))
     deleted = 0
     for t in targets:
         if os.path.islink(t) or os.path.isfile(t):
@@ -420,7 +456,9 @@ def act_delete(hdr: dict) -> dict:
 RESUME_MIN = 8 * 1024 * 1024
 
 
-def _finish_upload(tmp: str, path: str, parent: str, mtime: Any) -> None:
+def _apply_meta(fd: int, path: str, parent: str, mtime: Any) -> None:
+    """Besitzer, Rechte und Zeit über den offenen Dateigriff setzen, nicht über den Namen: In einem Ordner, in den
+    auch andere schreiben dürfen, könnte der Name inzwischen auf eine fremde Datei zeigen."""
     if os.path.exists(path):
         st = os.stat(path)                 # bestehende Datei: Besitzer und Rechte bleiben
         uid, gid, mode = st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
@@ -428,13 +466,36 @@ def _finish_upload(tmp: str, path: str, parent: str, mtime: Any) -> None:
         st = os.stat(parent)               # neue Datei: erbt Besitzer des Ordners
         uid, gid, mode = st.st_uid, st.st_gid, 0o644
     try:
-        os.chown(tmp, uid, gid)
+        os.fchown(fd, uid, gid)
     except OSError:
         pass
-    os.chmod(tmp, mode)
+    os.fchmod(fd, mode)
     if isinstance(mtime, (int, float)) and mtime > 0:
-        os.utime(tmp, (mtime, mtime))      # Zeitstempel der Quelle übernehmen
-    os.replace(tmp, path)
+        os.utime(fd, (mtime, mtime))       # Zeitstempel der Quelle übernehmen
+
+
+def _open_part(part: str, resume: bool) -> int:
+    """Teildatei öffnen, ohne einer Verknüpfung zu folgen. Beim Neubeginn immer eine frische Datei."""
+    if resume:
+        fd = os.open(part, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            return fd
+        os.close(fd)
+        raise RequestError(f"{part} ist keine gewöhnliche Datei")
+    try:
+        os.unlink(part)
+    except FileNotFoundError:
+        pass
+    return os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+def _part_offset(part: str, size: int) -> int:
+    try:
+        st = os.lstat(part)
+    except OSError:
+        return 0
+    return st.st_size if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= size else 0
 
 
 def handle_push_resumable(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> str:
@@ -448,21 +509,18 @@ def handle_push_resumable(sock: socket.socket, hdr: dict, secret: bytes, nonce: 
     if os.path.islink(path) and os.path.isfile(path):
         path = os.path.realpath(path)
     check_write(path)
+    check_write(real_target(path))
     if os.path.isdir(path):
         raise RequestError(f"{path} ist ein Ordner")
     parent = posixpath.dirname(path)
     mkdir_inherit(parent)
     part = posixpath.join(parent, f".{posixpath.basename(path)}.vcpart-{key}")
-    offset = 0
-    if os.path.isfile(part) and not os.path.islink(part):
-        offset = os.path.getsize(part)
-        if offset > size:
-            offset = 0
+    offset = _part_offset(part, size)
     send_signed(sock, {"status": "READY", "offset": offset}, secret, nonce)
     hasher = hashlib.sha256()
     ok = False
     try:
-        with open(part, "r+b" if offset else "wb") as fh:
+        with os.fdopen(_open_part(part, offset > 0), "r+b") as fh:
             fh.seek(offset)
             fh.truncate()
             left = size - offset
@@ -473,11 +531,13 @@ def handle_push_resumable(sock: socket.socket, hdr: dict, secret: bytes, nonce: 
                 fh.write(chunk)
                 hasher.update(chunk)
                 left -= len(chunk)
-        expected = recv_exact(sock, 64).decode("ascii", "replace").lower()
-        if hasher.hexdigest() != expected:
-            os.unlink(part)
-            raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
-        _finish_upload(part, path, parent, hdr.get("mtime"))
+            expected = recv_exact(sock, 64).decode("ascii", "replace").lower()
+            if hasher.hexdigest() != expected:
+                os.unlink(part)
+                raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
+            fh.flush()
+            _apply_meta(fh.fileno(), path, parent, hdr.get("mtime"))
+        os.replace(part, path)
         ok = True
     finally:
         if not ok and os.path.exists(part):
@@ -501,6 +561,7 @@ def handle_push(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> st
     if os.path.islink(path) and os.path.isfile(path):
         path = os.path.realpath(path)          # Ziel des Links beschreiben, Link erhalten
     check_write(path)
+    check_write(real_target(path))
     if os.path.isdir(path):
         raise RequestError(f"{path} ist ein Ordner")
     parent = posixpath.dirname(path)
@@ -519,9 +580,11 @@ def handle_push(sock: socket.socket, hdr: dict, secret: bytes, nonce: str) -> st
                 fh.write(chunk)
                 hasher.update(chunk)
                 left -= len(chunk)
-        if hasher.hexdigest() != expected:
-            raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
-        _finish_upload(tmp, path, parent, hdr.get("mtime"))
+            if hasher.hexdigest() != expected:
+                raise RequestError("Prüfsumme stimmt nicht – Datei wurde nicht übernommen")
+            fh.flush()
+            _apply_meta(fh.fileno(), path, parent, hdr.get("mtime"))
+        os.replace(tmp, path)
         tmp = ""
     finally:
         if tmp:
@@ -578,12 +641,13 @@ def describe(hdr: dict) -> str:
 
 def handle_client(sock: socket.socket, secret: bytes) -> None:
     with sock:
-        sock.settimeout(SOCKET_TIMEOUT)
+        sock.settimeout(HELLO_TIMEOUT)
         nonce = ""
         hdr: dict = {}
         try:
             hdr = recv_frame(sock, MAX_HEADER)
             nonce = verify_request(hdr, secret)
+            sock.settimeout(SOCKET_TIMEOUT)
             action = hdr.get("action")
             if action == "PUSH":
                 handle_push(sock, hdr, secret, nonce)

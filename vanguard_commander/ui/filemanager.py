@@ -13,6 +13,7 @@ Wichtig gegenüber v5:
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import posixpath
@@ -26,7 +27,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QDrag, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication,
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -34,10 +35,12 @@ from ..i18n import tr, tr_msg
 from .. import protocol
 from .. import search as fsearch
 from ..servercopy import PasteError, check_paste, paste_job
-from ..transfer import delete_local_job, download_job, fmt_duration, local_delete_problem, upload_job
+from ..transfer import _connectionish, delete_local_job, download_job, fmt_duration, local_delete_problem, upload_job
 from ..presets import groups_in_order
+from .. import archive, dbdump, imagefile
 from .dialogs import FileEditorDialog, TransferDialog
-from .theme import BLUE, GREEN, RED, YELLOW, button, fmt_bytes, icon_button, set_icon_button
+from .msgbox import QMessageBox, plain
+from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, css, fmt_bytes, icon_button, set_icon_button
 
 ROLE = Qt.ItemDataRole.UserRole
 MIME_REMOTE = "application/x-vanguard-remote"
@@ -127,6 +130,21 @@ def _ts(t: float) -> str:
     return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "-"
 
 
+def save_if_unchanged(backend, path: str, base: bytes | None, data: bytes) -> bool:
+    """Speichern, wenn die Datei auf dem Server noch die ist, die der Editor geladen hat (base=None: immer)."""
+    if base is not None:
+        try:
+            now = backend.pull_bytes(path)
+        except Exception as exc:  # noqa: BLE001 – gelöscht oder unlesbar geworden: nachfragen, außer die Leitung ist weg
+            if _connectionish(exc):
+                raise
+            return False
+        if now != base:
+            return False
+    backend.push_bytes(data, path)
+    return True
+
+
 def _decode_text(data: bytes) -> tuple[str, str] | None:
     """Gibt (Text, Zeilenende) zurück oder None, wenn es keine UTF-8-Textdatei ist."""
     if b"\x00" in data[:8192]:
@@ -202,6 +220,7 @@ class SearchResultsDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._sel_changed)
         v.addWidget(self.table)
         self.status = QLabel("")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         v.addWidget(self.status)
         row = QHBoxLayout()
@@ -309,7 +328,7 @@ class SearchResultsDialog(QDialog):
     def open_hit(self):
         h = self.hit()
         if h is not None and not h["dir"]:
-            self.tab.edit_file(self.remote, h)
+            (self.tab.preview if imagefile.kind(h["name"]) else self.tab.edit_file)(self.remote, h)
 
     def copy_path(self):
         h = self.hit()
@@ -391,7 +410,8 @@ class FileManagerTab(QWidget):
                             "verschieben (Entf oder F8)")))
         vl.addLayout(bl)
         self.l_status = QLabel("")
-        self.l_status.setStyleSheet("color: #5c6370;")
+        self.l_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.l_status.setStyleSheet(f"color: {GREY};")
         vl.addWidget(self.l_status)
         self.splitter.addWidget(wl)
 
@@ -444,7 +464,8 @@ class FileManagerTab(QWidget):
                             "Server gibt es keinen Papierkorb (Entf oder F8)")))
         vr.addLayout(br)
         self.r_status = QLabel("")
-        self.r_status.setStyleSheet("color: #5c6370;")
+        self.r_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.r_status.setStyleSheet(f"color: {GREY};")
         vr.addWidget(self.r_status)
         self.splitter.addWidget(wr)
         self.splitter.setStretchFactor(0, 1)
@@ -480,9 +501,9 @@ class FileManagerTab(QWidget):
         b.setToolTip(tr("Automatisch aktualisieren: neue, geänderte und gelöschte Dateien erscheinen von selbst.\n"
                         "Lokal sofort, auf dem Server spätestens nach {0} s. "
                         "Markierung und Position in der Liste bleiben erhalten.\nGilt für beide Seiten.", AUTO_REMOTE_MS // 1000))
-        b.setStyleSheet("QPushButton { background-color: #242830; color: #7f848e; border: 1px solid #3a414c; "
+        b.setStyleSheet(css("QPushButton { background-color: #242830; color: #7f848e; border: 1px solid #3a414c; "
                         "border-radius: 4px; padding: 3px 7px; font-weight: 600; }"
-                        f"QPushButton:checked {{ background-color: #1d2a22; color: {GREEN}; border-color: #335f3b; }}")
+                        f"QPushButton:checked {{ background-color: #1d2a22; color: {GREEN}; border-color: #335f3b; }}"))
         b.setMinimumHeight(30)
         b.toggled.connect(self.set_auto_refresh)
         return b
@@ -657,6 +678,9 @@ class FileManagerTab(QWidget):
                 self.remote_up() if remote else self.local_up()
             elif k == K.Key_F2.value:
                 self.rename(remote)
+            elif k in (K.Key_Space.value, K.Key_F3.value) and not ctrl and tbl.currentRow() >= 0 and \
+                    imagefile.kind((d := tbl.item(tbl.currentRow(), 0).data(ROLE)).get("name", "")) and not d["dir"]:
+                self.preview(remote, d)
             elif k == K.Key_F4.value and shift:
                 self.create_file(remote)
             elif k == K.Key_F4.value:
@@ -800,7 +824,12 @@ class FileManagerTab(QWidget):
             tr("Systemlog"), "journalctl -f -n 100 --no-pager", as_root=True), bg="#223344", fg=YELLOW,
             tip=tr("Systemprotokoll live mitlesen (journalctl -f)")))
 
+        lay.addWidget(button(tr("🖧 Auf mehreren Servern …"), self._multi_run, bg="#223344", fg=BLUE,
+                             tip=tr("Einen Befehl auf mehreren Servern zugleich ausführen")))
+
         head(tr("👤 Rechte (Auswahl)"))
+        lay.addWidget(button(tr("🔐 Rechte und Besitzer …"), self._perm_selected,
+                             tip=tr("Lesen, Schreiben, Ausführen, Besitzer und Gruppe der Auswahl einzeln einstellen")))
         lay.addWidget(button(tr("🌐 Für alle lesbar (a+rX)"), lambda: self._perm("chmod -R a+rX {t}"),
                              tip=tr("Markierten Server-Eintrag samt Inhalt für alle lesbar machen (chmod -R a+rX)")))
         lay.addWidget(button(tr("👤 Besitzer: SSH-Benutzer"), lambda: self._perm("chown -R {u}:{u} {t}"),
@@ -896,7 +925,7 @@ class FileManagerTab(QWidget):
         name = self.main.current_profile_name()
         if not name or not self.main.conn:
             return
-        label, ok = QInputDialog.getText(self, tr("Lesezeichen"), tr("Name für {0}:", self.remote_path),
+        label, ok = QInputDialog.getText(self, tr("Lesezeichen"), plain(tr("Name für {0}:", self.remote_path)),
                                          text=posixpath.basename(self.remote_path) or "/")
         if ok and label.strip():
             self.main.config.profiles[name]["bookmarks"].append({"name": label.strip(), "path": self.remote_path})
@@ -1211,6 +1240,10 @@ class FileManagerTab(QWidget):
                 self.jump_remote(d["full"])
             else:
                 self._cd_local(Path(d["full"]))
+        elif imagefile.kind(d["name"]):
+            self.preview(remote, d)
+        elif remote and archive.ending(d["name"]):
+            self.unpack(d)
         else:
             self.edit_file(remote, d)
 
@@ -1228,11 +1261,23 @@ class FileManagerTab(QWidget):
             else:
                 m.addAction(tr("➡️ Hochladen ({0})\t{1}+→", len(sel), MOD), lambda: self.upload())
                 m.addAction(tr("➡️ Verschieben auf den Server ({0})\tUmschalt+F6", len(sel)), lambda: self.upload(move=True))
+            if len(sel) == 1 and imagefile.kind(sel[0]["name"]) and not sel[0]["dir"]:
+                m.addAction(tr("🖼️ Bildvorschau (Leertaste)"), lambda: self.preview(remote, sel[0]))
             if len(sel) == 1 and not sel[0]["dir"]:
                 m.addAction(tr("📝 Im Editor öffnen"), lambda: self.edit_file(remote, sel[0]))
             if len(sel) == 1:
                 m.addAction(tr("✏️ Umbenennen (F2)"), lambda: self.rename(remote))
                 m.addAction(tr("📋 Pfad kopieren ({0}+Umschalt+C)", MOD), lambda: self._copy_path(sel[0]["full"]))
+            if remote:
+                m.addSeparator()
+                m.addAction(tr("🔐 Rechte und Besitzer …"), lambda: self.permissions(sel))
+                m.addAction(tr("🗜️ Packen … ({0})", len(sel)), lambda: self.pack(sel))
+                if len(sel) == 1 and not sel[0]["dir"] and archive.ending(sel[0]["name"]):
+                    m.addAction(tr("📦 Entpacken in eigenen Ordner"), lambda: self.unpack(sel[0]))
+                    m.addAction(tr("📄 Inhalt des Archivs anzeigen"), lambda: self.main.open_live(
+                        sel[0]["name"], archive.list_command(sel[0]["full"])))
+                if len(sel) == 1 and not sel[0]["dir"] and dbdump.is_sqlite(sel[0]["name"]):
+                    m.addAction(tr("🗄️ SQLite-Datenbank sicher kopieren …"), lambda: self.main.server_tab.databases.dump_sqlite(sel[0]["full"]))
             m.addSeparator()
             m.addAction(tr("🗑️ Löschen") if remote else tr("🗑️ In den Papierkorb"), lambda: self.delete(remote))
             m.addSeparator()
@@ -1259,6 +1304,56 @@ class FileManagerTab(QWidget):
         m.addAction(tr("📁 Neuer Ordner …"), lambda: self.make_dir(remote))
         m.addAction(tr("🔄 Aktualisieren (F5)"), self.refresh_remote if remote else self.refresh_local)
         m.exec(t.viewport().mapToGlobal(pos))
+
+    # --- Bildvorschau, Rechte, Archive --------------------------------------------------------
+    def preview(self, remote: bool, d: dict):
+        """Bilder des Ordners in der angezeigten Reihenfolge (Sortierung und Filter) zum Durchblättern."""
+        from .image_view import ImagePreview, images
+        if remote and self._need_backend() is None:
+            return
+        t = self.r_table if remote else self.l_table
+        rows = [t.item(r, 0).data(ROLE) for r in range(t.rowCount()) if t.item(r, 0) is not None and not t.isRowHidden(r)]
+        pics = images(rows)
+        idx = next((i for i, x in enumerate(pics) if x["full"] == d["full"]), None)
+        if idx is None:                                  # z. B. ein Suchtreffer aus einem anderen Ordner
+            pics, idx = [d], 0
+        ImagePreview(self, remote, pics, idx).show()
+
+    def permissions(self, sel: list[dict]):
+        from .file_tools import PermDialog
+        dlg = PermDialog(self, self.main, sel)
+        if dlg.exec() and dlg.command:
+            self.main.run_cmd(dlg.command, as_root=True, timeout=1800, on_done=self._tool_done(tr("Rechte ändern")))
+
+    def pack(self, sel: list[dict]):
+        from .file_tools import PackDialog
+        names = [d["name"] for d in sel]
+        dlg = PackDialog(self, self.remote_path, names)
+        if dlg.exec():
+            target, fmt = dlg.target()
+            self.main.open_live(tr("Packen · {0}", posixpath.basename(target)),
+                                archive.pack_command(self.remote_path, names, target, fmt),
+                                on_finished=lambda _rc: self.refresh_remote())
+
+    def unpack(self, d: dict):
+        end = archive.ending(d["name"])
+        folder = posixpath.dirname(d["full"])
+        stem = d["name"][:-len(end)]
+        taken = {e["name"] for e in self._remote_entries.values()} if folder == self.remote_path else set()
+        name, i = stem, 2
+        while name in taken:
+            name, i = f"{stem} ({i})", i + 1
+        if QMessageBox.question(self, tr("Entpacken"), tr("„{0}“ in den neuen Ordner „{1}“ entpacken?",
+                                                          d["name"], name)) == QMessageBox.StandardButton.Yes:
+            self.main.open_live(tr("Entpacken · {0}", d["name"]), archive.unpack_command(d["full"], posixpath.join(folder, name)),
+                                on_finished=lambda _rc: self.refresh_remote())
+
+    def _tool_done(self, title: str):
+        def done(res, err):
+            self.refresh_remote()
+            if err or not res.ok:
+                QMessageBox.warning(self, title, self.main.masker.text((err or res.text())[:1500]))
+        return done
 
     @staticmethod
     def _copy_path(path: str):
@@ -1303,7 +1398,7 @@ class FileManagerTab(QWidget):
             return
         d = sel[0]
         old = d.get("name") or (posixpath.basename(d["full"]) if remote else Path(d["full"]).name)
-        new, ok = QInputDialog.getText(self, tr("Umbenennen"), tr("Neuer Name für „{0}“:", old), text=old)
+        new, ok = QInputDialog.getText(self, tr("Umbenennen"), plain(tr("Neuer Name für „{0}“:", old)), text=old)
         new = new.strip()
         if not ok or not new or new == old or "/" in new or "\\" in new:
             return
@@ -1433,6 +1528,17 @@ class FileManagerTab(QWidget):
                 == QMessageBox.StandardButton.Yes:
             self.main.run_cmd("apt-get update && apt-get upgrade -y", as_root=True, timeout=3600, title="apt upgrade")
 
+    def _multi_run(self):
+        from .multi_run import MultiRunDialog
+        MultiRunDialog(self.main).show()
+
+    def _perm_selected(self):
+        sel = self._selected(True)
+        if sel:
+            self.permissions(sel)
+        else:
+            QMessageBox.information(self, tr("Rechte"), tr("Bitte zuerst auf der Server-Seite etwas auswählen."))
+
     def _perm(self, template: str):
         sel = self._selected(True)
         if len(sel) != 1:
@@ -1558,8 +1664,8 @@ class FileManagerTab(QWidget):
             return
         what = c["names"][0] if len(c["names"]) == 1 else tr("{0} Elemente", len(c['names']))
         icon, verb = ("✂️", tr("ausgeschnitten")) if c["move"] else ("📋", tr("kopiert"))
-        self.r_clip.setText(self.main.masker.text(tr("{0} {1} {2} – im Zielordner {3}+V ", icon, what, verb, MOD)) +
-                            tr("· <a href='x' style='color:#5c6370;'>verwerfen</a>"))
+        self.r_clip.setText(html.escape(self.main.masker.text(tr("{0} {1} {2} – im Zielordner {3}+V ", icon, what, verb, MOD))) +
+                            css(tr("· <a href='x' style='color:#5c6370;'>verwerfen</a>")))
         self.r_clip.setVisible(True)
 
     def paste_remote(self):
@@ -1673,6 +1779,19 @@ class FileManagerTab(QWidget):
         dlg.exec()
 
     # --- Editor --------------------------------------------------------------------------
+    def _overwrite_changed(self, path: str) -> bool:
+        return QMessageBox.warning(
+            self, tr("Datei wurde inzwischen geändert"),
+            tr("{0}\n\nDie Datei wurde geändert oder gelöscht, während sie im Editor offen war. Trotzdem mit deiner "
+               "Fassung überschreiben?\n\nBei „Nein“ bleibt die Datei, wie sie jetzt ist, und dein Text kommt in die "
+               "Zwischenablage.", self.main.masker.text(path)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def _keep_text(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        self.main.log(tr("Nicht gespeichert – dein Text liegt in der Zwischenablage."))
+
     def edit_file(self, remote: bool, d: dict):
         if not remote:
             p = Path(d["full"])
@@ -1688,6 +1807,13 @@ class FileManagerTab(QWidget):
             text, eol = dec
             dlg = FileEditorDialog(self, p.name, text, str(p))
             if dlg.exec():
+                try:
+                    changed = p.read_bytes() != data
+                except OSError:
+                    changed = True
+                if changed and not self._overwrite_changed(str(p)):
+                    self._keep_text(dlg.content())
+                    return
                 p.write_bytes(dlg.content().replace("\n", eol).encode("utf-8"))
                 self.refresh_local()
             return
@@ -1700,7 +1826,7 @@ class FileManagerTab(QWidget):
             QMessageBox.warning(self, "Editor", problem)
             return
 
-        def open_editor(text: str, eol: str):
+        def open_editor(text: str, eol: str, base: bytes):
             dlg = FileEditorDialog(self, posixpath.basename(path), text, f"{path} · {b.label}")
             if not dlg.exec():
                 return
@@ -1709,19 +1835,27 @@ class FileManagerTab(QWidget):
             def save_failed(e):
                 QMessageBox.critical(self, tr("Speichern fehlgeschlagen"), tr("{0}\n\n{1}\n\nDer Editor öffnet sich "
                                      "wieder mit deinem Text, damit nichts verloren geht.", path, e))
-                open_editor(edited, eol)
+                open_editor(edited, eol, base)
 
-            self.main.tasks.run(b.push_bytes, edited.replace("\n", eol).encode("utf-8"), path,
-                                on_ok=lambda _r: (self.main.log(tr("Gespeichert: {0} (Besitzer und Rechte unverändert)", path)),
-                                                  self.refresh_remote()),
-                                on_fail=save_failed)
+            data = edited.replace("\n", eol).encode("utf-8")
+
+            def saved(done):
+                if done:
+                    self.main.log(tr("Gespeichert: {0} (Besitzer und Rechte unverändert)", path))
+                    self.refresh_remote()
+                elif self._overwrite_changed(path):
+                    self.main.tasks.run(save_if_unchanged, b, path, None, data, on_ok=saved, on_fail=save_failed)
+                else:
+                    self._keep_text(edited)
+
+            self.main.tasks.run(save_if_unchanged, b, path, base, data, on_ok=saved, on_fail=save_failed)
 
         def loaded(data: bytes):
             dec = _decode_text(data)
             if dec is None:
                 QMessageBox.information(self, "Editor", tr("Keine UTF-8-Textdatei – Bearbeiten wäre unsicher."))
                 return
-            open_editor(*dec)
+            open_editor(*dec, data)
 
         self.main.tasks.run(b.pull_bytes, path, on_ok=loaded,
                             on_fail=lambda e: QMessageBox.warning(self, "Editor", f"{path}\n\n{e}"))

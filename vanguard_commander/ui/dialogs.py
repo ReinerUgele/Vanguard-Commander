@@ -4,18 +4,20 @@
 
 from __future__ import annotations
 
+import html
 import time
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut, QTextDocument
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..i18n import tr
 from ..transfer import fmt_duration
-from .theme import button_style, fmt_bytes
+from .msgbox import QMessageBox
+from .theme import GREY, button_style, css, fmt_bytes
 
 
 class PasswordDialog(QDialog):
@@ -81,7 +83,7 @@ class MasterPasswordDialog(QDialog):
         self.remember.setVisible(offer_remember and remember.available())
         lay.addWidget(self.remember)
         self.err = QLabel(error)
-        self.err.setStyleSheet("color: #e06c75;")
+        self.err.setStyleSheet(css("color: #e06c75;"))
         lay.addWidget(self.err)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self._check)
@@ -115,7 +117,7 @@ def confirm_host_key(parent, exc) -> bool:
            "Fingerabdruck: <code>{2}</code><br><br>"
            "Vergleiche den Fingerabdruck am besten direkt auf dem Server mit<br>"
            "<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code><br><br>"
-           "Server vertrauen und Schlüssel merken?", exc.host, exc.key_type, exc.fingerprint)
+           "Server vertrauen und Schlüssel merken?", html.escape(str(exc.host)), html.escape(exc.key_type), html.escape(exc.fingerprint))
     )
     box = QMessageBox(QMessageBox.Icon.Question, tr("Neuer Server"), msg,
                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
@@ -130,9 +132,9 @@ class FileEditorDialog(QDialog):
         self.resize(980, 700)
         vbox = QVBoxLayout(self)
         hdr = QHBoxLayout()
-        hdr.addWidget(QLabel(tr("<b>Datei:</b> <span style='color:#61afef;'>{0}</span>", filename)))
+        hdr.addWidget(QLabel(css(tr("<b>Datei:</b> <span style='color:#61afef;'>{0}</span>", html.escape(filename)))))
         if info_text:
-            hdr.addWidget(QLabel(f"<span style='color:#5c6370;'>({info_text})</span>"))
+            hdr.addWidget(QLabel(f"<span style='color:{GREY};'>({html.escape(info_text)})</span>"))
         hdr.addStretch()
         for text, slot in ((tr("↩️ Rückgängig"), lambda: self.editor.undo()), (tr("↪️ Wiederholen"), lambda: self.editor.redo()),
                            (tr("🔍 Suchen (Strg+F)"), self._toggle_search)):
@@ -153,7 +155,7 @@ class FileEditorDialog(QDialog):
             b.clicked.connect(lambda _=False, f=slot: f())
             s.addWidget(b)
         self.search_stat = QLabel("")
-        self.search_stat.setStyleSheet("color: #e5c07b;")
+        self.search_stat.setStyleSheet(css("color: #e5c07b;"))
         s.addWidget(self.search_stat)
         s.addStretch()
         self.search_bar.setVisible(False)
@@ -225,6 +227,7 @@ class TransferDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         v = QVBoxLayout(self)
         self.lbl = QLabel(tr("Bereite vor …"))
+        self.lbl.setTextFormat(Qt.TextFormat.PlainText)       # Dateinamen nie als HTML deuten
         v.addWidget(self.lbl)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -325,7 +328,7 @@ class TransferDialog(QDialog):
             self.lbl.setText(self._plan)
         elif kind == "file":
             _, idx, count, name = info
-            self.lbl.setText(f"<b>({idx}/{count})</b> {name}")
+            self.lbl.setText(f"({idx}/{count}) {name}")
         elif kind == "resumed":
             self._resumed += info[1]
         elif kind == "bytes":

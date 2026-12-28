@@ -426,6 +426,15 @@ class DaemonBackend:
             if not ok and part.exists() and (not resumable or part.stat().st_size < RESUME_MIN):
                 part.unlink(missing_ok=True)
 
+    def read_range(self, remote: str, offset: int, length: int, cancelled: Cancelled = _no) -> bytes:
+        """Ausschnitt einer Datei (Bildvorschau). Über tail/head, damit wirklich nur dieses Stück durch die Leitung geht."""
+        out = bytearray()
+        rc = self.stream(f"tail -c +{int(offset) + 1} -- {shlex.quote(remote)} 2>/dev/null | head -c {int(length)}",
+                         out.extend, cancelled)
+        if rc is None:
+            raise BackendError(tr("Abgebrochen."))
+        return bytes(out[:length])
+
     def pull_bytes(self, remote: str, limit: int = 5 * 1024 * 1024) -> bytes:
         buf = io.BytesIO()
         self._pull_stream(remote, buf, lambda n, counted=True: None, _no, limit)
@@ -887,6 +896,23 @@ class SshBackend:
                 self._drop_batch_sftp(sftp)
                 if part is not None and part.exists() and (not resumable or part.stat().st_size < RESUME_MIN):
                     part.unlink(missing_ok=True)
+
+    def read_range(self, remote: str, offset: int, length: int, cancelled: Cancelled = _no) -> bytes:
+        """Ausschnitt einer Datei (Bildvorschau)."""
+        sftp = self.conn.open_sftp()
+        try:
+            with sftp.open(remote, "rb") as fh:
+                parts, step = [], 1024 * 1024
+                for off in range(offset, offset + length, step):
+                    if cancelled():
+                        raise BackendError(tr("Abgebrochen."))
+                    chunk = b"".join(fh.readv([(off, min(step, offset + length - off))]))
+                    parts.append(chunk)
+                    if not chunk:
+                        break
+                return b"".join(parts)
+        finally:
+            _close_sftp(sftp)
 
     def pull_bytes(self, remote: str, limit: int = 5 * 1024 * 1024) -> bytes:
         sftp = self.conn.open_sftp()

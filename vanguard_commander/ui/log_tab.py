@@ -11,7 +11,7 @@ from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QTextEdit, QVBoxLayout, QWidget
 
 from ..i18n import tr
-from .theme import GREEN, GREY, RED, YELLOW, button
+from .theme import GREEN, GREY, RED, YELLOW, button, css
 
 
 class LogTab(QWidget):
@@ -23,7 +23,7 @@ class LogTab(QWidget):
         self.view = QTextEdit()
         self.view.setReadOnly(True)
         self.view.setFont(QFont("Consolas", 10))
-        self.view.setStyleSheet("background-color: #14161a;")
+        self.view.setStyleSheet(css("background-color: #14161a;"))
         v.addWidget(self.view)
         bar = QHBoxLayout()
         self.cmd = QLineEdit()
@@ -56,7 +56,7 @@ class LogTab(QWidget):
             return f"{stamp}<span style='color:{RED if error else GREEN};'>{text.replace(chr(10), '<br>')}</span>"
         if kind == "cmd":
             return f"{stamp}<span style='color:{YELLOW};'>$ {text}</span>"
-        return f"<pre style='color:{RED if error else '#abb2bf'}; margin:0;'>{text}</pre>"
+        return f"<pre style='color:{RED if error else css('#abb2bf')}; margin:0;'>{text}</pre>"
 
     def rebuild(self):
         """Alles neu darstellen (z. B. nach Umschalten des Datenschutz-Modus)."""

@@ -14,7 +14,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu,
-    QMessageBox, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..i18n import tr
@@ -23,7 +23,8 @@ from ..serverinfo import (
     compose_command, compose_projects, compose_scan_command, container_details, container_state, parse_compose_scan,
     parse_docker_ps, parse_docker_stats,
 )
-from .theme import BLUE, GREEN, GREY, RED, YELLOW, button
+from .msgbox import QMessageBox, plain
+from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, css
 
 COLUMNS = [tr("Projekt / Container"), tr("Zustand"), "CPU", "RAM", "Image", "Ports"]
 C_NAME, C_STATE, C_CPU, C_RAM, C_IMAGE, C_PORTS = range(6)
@@ -77,8 +78,8 @@ class DockerTab(QWidget):
         self.tree.setHeaderLabels(COLUMNS)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setUniformRowHeights(True)
-        self.tree.setStyleSheet("QTreeWidget::item { height: 26px; } "
-                                "QTreeWidget::item:selected { background-color: #3e4451; color: #ffffff; }")
+        self.tree.setStyleSheet(css("QTreeWidget::item { height: 26px; } "
+                                "QTreeWidget::item:selected { background-color: #3e4451; color: #ffffff; }"))
         h = self.tree.header()
         h.setStretchLastSection(False)
         h.resizeSection(C_NAME, 300)
@@ -93,6 +94,7 @@ class DockerTab(QWidget):
         self.tree.customContextMenuRequested.connect(self._context)
         v.addWidget(self.tree)
         self.status = QLabel("")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setStyleSheet(f"color: {GREY};")
         self.status.setWordWrap(True)
         v.addWidget(self.status)
@@ -244,7 +246,7 @@ class DockerTab(QWidget):
             it = self._rows["c:" + c["name"]]
             text, level = container_state(c)
             it.setText(C_NAME, c["service"] if c["project"] and c["service"] else c["name"])
-            it.setToolTip(C_NAME, f"{c['name']}  ({c['id']})")
+            it.setToolTip(C_NAME, plain(f"{c['name']}  ({c['id']})"))
             it.setText(C_STATE, text)
             it.setForeground(C_STATE, QColor(COLORS[level]))
             it.setText(C_IMAGE, c["image"])
@@ -273,7 +275,7 @@ class DockerTab(QWidget):
             it.setText(C_STATE, state)
             it.setForeground(C_STATE, QColor(color))
             it.setText(C_IMAGE, m(", ".join(p["files"])))
-            it.setToolTip(C_IMAGE, m("\n".join(p["files"])))
+            it.setToolTip(C_IMAGE, plain(m("\n".join(p["files"]))))
             it.setForeground(C_IMAGE, QColor(GREY))
         run = sum(c["state"] == "running" for c in self._containers)
         self.status.setText(tr("{0} Container, {1} laufen", len(self._containers), run) +
@@ -537,7 +539,7 @@ class DetailsDialog(QDialog):
             top.setForeground(0, QColor(BLUE))
             for k, val in rows:
                 it = QTreeWidgetItem(top, [self.mask(k), self.mask(val)])
-                it.setToolTip(1, it.text(1)[:1000])
+                it.setToolTip(1, plain(it.text(1)[:1000]))
             top.setExpanded(True)
 
     def _show_value(self, it, _col):
@@ -578,7 +580,7 @@ class CleanupDialog(QDialog):
         names = ", ".join(stopped[:6]) + (tr(" und {0} weitere", len(stopped) - 6) if len(stopped) > 6 else "")
         self.containers = QCheckBox(tr("{0} gestoppte Container: {1}", len(stopped), names) if stopped else tr("Gestoppte Container: keine"))
         self.containers.setEnabled(bool(stopped))
-        self.containers.setToolTip("\n".join(stopped))
+        self.containers.setToolTip(plain("\n".join(stopped)))
         for c in (self.dangling, self.cache, self.images, self.nets, self.containers):
             v.addWidget(c)
         note = QLabel(tr("Volumes – also deine Daten – fasst der Commander hier nie an."))

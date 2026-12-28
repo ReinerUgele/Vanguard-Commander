@@ -26,7 +26,7 @@ from PyQt6.QtCore import QFileSystemWatcher, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..i18n import tr, tr_msg
@@ -38,6 +38,7 @@ from ..transfer import fmt_duration
 from .backup_dialog import BackupDialog, every_text
 from .links import Links
 from .sync_dialog import DIRECTIONS, TRIGGERS, ConflictDecisionDialog, PreviewDialog, SyncPairDialog, rules_of
+from .msgbox import QMessageBox, plain
 from .theme import BLUE, GREEN, GREY, RED, YELLOW, button, fmt_bytes
 
 REMOTE_CHECK_S = 300           # „bei Änderung“: so oft wird der Server mitgeprüft (Takt nicht unter 5 Minuten)
@@ -95,7 +96,7 @@ class SyncLogDialog(QDialog):
                 what += f" ⚠{s['konflikte']}"
             it = QListWidgetItem(f"{when}  {tr_msg(r['status'] or '')}  {what}")
             it.setData(Qt.ItemDataRole.UserRole, r["id"])
-            it.setForeground(Qt.GlobalColor.green if r["status"] == "synchron" else Qt.GlobalColor.yellow)
+            it.setForeground(QColor(GREEN if r["status"] == "synchron" else YELLOW))
             self.runs.addItem(it)
         self.runs.currentItemChanged.connect(self.show_run)
         if self.runs.count():
@@ -120,7 +121,7 @@ class SyncLogDialog(QDialog):
             for c, val in enumerate(vals):
                 it = QTableWidgetItem(val)
                 if not r["ok"]:
-                    it.setForeground(Qt.GlobalColor.red)
+                    it.setForeground(QColor(RED))
                 if c == 3 and r["sha"]:
                     it.setToolTip(f"SHA-256: {r['sha']}")
                 self.entries.setItem(i, c, it)
@@ -212,6 +213,7 @@ class SyncTab(QWidget):
         self.bar.setVisible(False)
         v.addWidget(self.bar)
         self.info = QLabel("")
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setStyleSheet(f"color: {GREY};")
         v.addWidget(self.info)
         row = QHBoxLayout()
@@ -290,7 +292,7 @@ class SyncTab(QWidget):
                 if c == 5:
                     it.setForeground(QColor(color))
                 if c in (1, 2):
-                    it.setToolTip(m(p["local"] if c == 1 else f"{p['profile']}: {p['remote']}"))
+                    it.setToolTip(plain(m(p["local"] if c == 1 else f"{p['profile']}: {p['remote']}")))
                 if c == 7:
                     it.setToolTip(tr("Größe des Sync-Papierkorbs auf der Zielseite nach dem letzten Abgleich / Grenze"))
                 t.setItem(r, c, it)
@@ -1046,7 +1048,7 @@ class SyncTab(QWidget):
             lost = "PC" if h["loser"] == "l" else "Server"
             item = QListWidgetItem(tr("{0} · {1} – {2}-Fassung behalten, {3}-Fassung im Papierkorb", when, h['rel'], won, lost))
             item.setData(Qt.ItemDataRole.UserRole, h)
-            item.setToolTip(tr_msg(h.get("note", "")))
+            item.setToolTip(plain(tr_msg(h.get("note", ""))))
             lst2.addItem(item)
         l2.addWidget(lst2)
         b_undo = button(tr("↶ Rückgängig"), lambda: self._undo(p, lst2, dlg), bg="#2c313a",

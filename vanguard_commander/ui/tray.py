@@ -23,6 +23,7 @@ class Tray(QObject):
         self.main = main
         self.available = QSystemTrayIcon.isSystemTrayAvailable()
         self.icon: QSystemTrayIcon | None = None
+        self._target = None                    # Reiter, den ein Klick auf die letzte Meldung zeigt
         if not self.available:
             return
         icon = QApplication.windowIcon()
@@ -49,7 +50,7 @@ class Tray(QObject):
 
     def _message_clicked(self):
         self.main.show_window()
-        self.main.tabs.setCurrentWidget(self.main.sync_tab)
+        self.main.tabs.setCurrentWidget(self._target or self.main.sync_tab)
 
     def _update(self):
         self.a_pause.setText(tr("▶ Sync fortsetzen") if self.main.sync_tab.halted else tr("⏸ Sync anhalten (bis zum Fortsetzen)"))
@@ -61,7 +62,8 @@ class Tray(QObject):
         if self.icon is not None:
             self.icon.setToolTip(f"{APP_TITLE}\n{text}" if text else APP_TITLE)
 
-    def message(self, title: str, text: str, urgent: bool = False):
+    def message(self, title: str, text: str, urgent: bool = False, target=None):
+        self._target = target
         if self.icon is not None:
             kind = QSystemTrayIcon.MessageIcon.Warning if urgent else QSystemTrayIcon.MessageIcon.Information
             self.icon.showMessage(title, text[:250], kind, 10000)

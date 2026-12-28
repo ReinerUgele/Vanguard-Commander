@@ -18,6 +18,7 @@ ACS = {
 }
 _ACS_BYTES = {ord(k): v.encode("utf-8") for k, v in ACS.items()}
 ESC, SO, SI = 0x1B, 0x0E, 0x0F
+MAX_SEQUENCE = 64 * 1024
 
 
 class AcsTranslator:
@@ -43,6 +44,9 @@ class AcsTranslator:
             b = data[i]
             if b == ESC:
                 end = self._escape_end(data, i)
+                if end is None and n - i > MAX_SEQUENCE:      # endet nie (z. B. cat auf eine Binärdatei)
+                    i += 2
+                    continue
                 if end is None:            # unvollständig – mit dem nächsten Paket weitermachen
                     self._pending = data[i:]
                     break

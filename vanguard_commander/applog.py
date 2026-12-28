@@ -54,7 +54,8 @@ def install_excepthook() -> None:
     def hook(etype, value, tb):
         _LOG.error("Unbehandelter Fehler", exc_info=(etype, value, tb))
         try:
-            from PyQt6.QtWidgets import QApplication, QMessageBox
+            from PyQt6.QtWidgets import QApplication
+            from .ui.msgbox import QMessageBox
             if QApplication.instance() is not None:
                 QMessageBox.critical(None, tr("Unerwarteter Fehler"),
                                      tr("{0}: {1}\n\nDas Programm läuft weiter. "

@@ -13,14 +13,14 @@ from pathlib import Path
 from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QFont, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QGraphicsBlurEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QTabWidget,
+    QApplication, QCheckBox, QComboBox, QGraphicsBlurEffect, QHBoxLayout, QLabel, QMainWindow, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
 from ..i18n import decimal, tr
 from .. import APP_TITLE, HOMEPAGE, LICENSE_NAME, RELEASE, VERSION, deploy, keys, paths, remember, serverinfo, updates
 from ..backends import SshBackend
-from ..config import AppConfig, effective_key_path
+from ..config import AppConfig, effective_key_path, with_jump
 from ..privacy import Masker
 from ..ssh import AuthNeeded, AuthRejected, HostKeyUnknown, SshConnection, SshError
 from ..vault import FIELD_LABELS, Vault, VaultError
@@ -29,11 +29,14 @@ from .docker_tab import DockerTab
 from .filemanager import FileManagerTab
 from .firewall_tab import FirewallTab
 from .log_tab import LogTab
+from .server_tab import ServerTab
 from .services_tab import ServicesTab
 from .sync_tab import SyncTab
 from .terminal import TerminalTab
+from .msgbox import QMessageBox, plain
 from .theme import GREEN, GREY, RED, YELLOW, button
 from .tray import Tray
+from .watch import VaultGuard, Watcher
 from .workers import TaskPool, error_text
 
 
@@ -57,6 +60,10 @@ class MainWindow(QMainWindow):
         self._update: dict | None = None       # neuere Version auf GitHub
         self._build()
         self.tray = Tray(self)
+        self.watcher = Watcher(self)
+        self.watcher.changed.connect(self._show_alerts)
+        self.sync_tab.links.changed.connect(self.watcher.link_changed)
+        self.guard = VaultGuard(self)
         self._shortcuts()
         self.alive = QTimer(self)
         self.alive.setInterval(5000)
@@ -71,8 +78,11 @@ class MainWindow(QMainWindow):
         self.update_timer.timeout.connect(self.check_updates)
         self.update_timer.start()
         QTimer.singleShot(20000, self.check_updates)
-        if not self.config.profiles:
+        if self.config.repaired:
+            QTimer.singleShot(400, lambda: QMessageBox.warning(self, tr("Einstellungen"), self.config.repaired))
+        elif not self.config.profiles:
             QTimer.singleShot(300, self._first_start)
+
     # ================================================================== Aufbau
     def _build(self):
         root = QWidget()
@@ -97,6 +107,9 @@ class MainWindow(QMainWindow):
         self.stat_lbl.setStyleSheet("margin-left: 10px;")
         hdr.addWidget(self.stat_lbl)
         hdr.addStretch()
+        self.alert_btn = button("⚠️", self._alert_list, bg="#8b1e1e", tip="")
+        self.alert_btn.setVisible(False)
+        hdr.addWidget(self.alert_btn)
         self.update_btn = button(tr("⬆ Neue Version"), self._show_update, bg="#2e7d32", fg="#ffffff",
                                  tip=tr("Auf GitHub gibt es eine neuere Version"))
         self.update_btn.setVisible(False)
@@ -122,6 +135,7 @@ class MainWindow(QMainWindow):
         self.log_tab = LogTab(self)
         self.sync_tab = SyncTab(self)
         self.services = ServicesTab(self)
+        self.server_tab = ServerTab(self)
         self.tabs.addTab(self.files, tr("📁 Dateien"))
         self.tabs.addTab(self.docker, "🐳 Docker")
         self.tabs.addTab(self.firewall, "🔥 Firewall")
@@ -129,6 +143,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.log_tab, tr("📋 Protokoll"))
         self.tabs.addTab(self.sync_tab, "🔁 Sync")
         self.tabs.addTab(self.services, tr("⚙️ Dienste"))
+        self.tabs.addTab(self.server_tab, "🩺 Server")
         self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs)
         self._update_key_label()
@@ -166,7 +181,7 @@ class MainWindow(QMainWindow):
             (tr("Allgemein"), ""),
             (tr("{0}+K / {1}+Umschalt+K", mod, mod), tr("Verbinden / Trennen")),
             (f"{mod}+P", tr("Profil wählen")),
-            (f"{mod}+1 … 7", tr("Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync, Dienste")),
+            (f"{mod}+1 … 8", tr("Reiter Dateien, Docker, Firewall, Terminal, Protokoll, Sync, Dienste, Server")),
             (tr("{0}+Bild↑ / Bild↓", mod), tr("Vorheriger / nächster Reiter (auch aus dem Terminal)")),
             (f"{mod}+,", tr("Einstellungen")),
             (tr("{0}+Umschalt+P", mod), tr("Datenschutz-Modus für Screenshots ein/aus")),
@@ -175,6 +190,7 @@ class MainWindow(QMainWindow):
             ("Tab", tr("Zwischen lokal und Server wechseln")),
             (tr("Enter / Rücktaste / Alt+↑"), tr("Öffnen / eine Ebene höher")),
             ("F2", tr("Umbenennen")),
+            (tr("Leertaste / F3"), tr("Bildvorschau (auch RAW) – mit ← und → blättern")),
             (tr("F4 / Umschalt+F4"), tr("Im Editor öffnen / neue Datei")),
             (f"{mod}+→ / {mod}+←", tr("Hochladen (links → Server) / Herunterladen (Server → links)")),
             (tr("F6 / Umschalt+F6"), tr("Auswahl zur anderen Seite kopieren / verschieben")),
@@ -418,6 +434,15 @@ class MainWindow(QMainWindow):
             return
         self.disconnect_node(quiet=True)
         creds: dict = {}
+        if prof.get("jump"):
+            try:
+                prof = with_jump(name, self.config.profiles)
+            except ValueError as exc:
+                QMessageBox.warning(self, tr("Sprungserver"), str(exc))
+                return
+            creds["jump_creds"] = self.jump_creds(prof)
+            if creds["jump_creds"] is None:
+                return
         target = f"{prof['ssh_user']}@{prof['host']}"
         if prof["auth"] == "password":
             pw = self.secret("ssh_password", tr("SSH-Passwort für {0}:", target), name)
@@ -429,6 +454,25 @@ class MainWindow(QMainWindow):
         self._connecting = True
         self._status(tr("🟡 Verbinde mit {0} …", target), YELLOW)
         self._connect_try(name, prof, creds)
+
+    def jump_creds(self, prof: dict, parent=None) -> dict | None:
+        """Zugangsdaten für alle Sprungserver auf dem Weg. None = abgebrochen."""
+        out: dict[str, dict] = {}
+        while prof.get("_jump"):
+            name, prof = prof["_jump"]
+            if prof.get("auth") == "password":
+                pw = self.secret("ssh_password", tr("SSH-Passwort für den Sprungserver {0}@{1}:", prof["ssh_user"], prof["host"]),
+                                 name, parent)
+                if pw is None:
+                    return None
+                out[name] = {"password": pw}
+            else:
+                kp = self._session_secrets.get((name, "key_passphrase"), "")
+                key = effective_key_path(prof)
+                if not kp and key.exists() and keys.key_needs_passphrase(key):
+                    kp = self.stored_secret("key_passphrase", name, parent)
+                out[name] = {"key_passphrase": kp} if kp else {}
+        return out
 
     def _connect_try(self, name: str, prof: dict, creds: dict):
         self.run_ssh(prof, creds, lambda c: c,
@@ -539,6 +583,7 @@ class MainWindow(QMainWindow):
         self.files.on_connected()
         self.docker.on_connected()
         self.services.on_connected()
+        self.server_tab.on_connected()
         self.sync_tab.on_connected()
         self.alive.start()
         self._stat_prev = None
@@ -569,6 +614,7 @@ class MainWindow(QMainWindow):
         self.docker.on_disconnected()
         self.firewall.on_disconnected()
         self.services.on_disconnected()
+        self.server_tab.on_disconnected()
 
     # ================================================================== Server-Status
     def _poll_status(self):
@@ -584,6 +630,7 @@ class MainWindow(QMainWindow):
                 cpu = serverinfo.cpu_percent(self._stat_prev, cur)
                 self._stat_prev = cur
                 self._show_status(cur, cpu)
+                self.watcher.record(self.current_profile_name(), cur, cpu)
 
         def fail(_exc):
             self._stat_busy = False
@@ -697,13 +744,23 @@ class MainWindow(QMainWindow):
         if pw is None:
             return
         passphrase = self._session_secrets.get((name, "key_passphrase"), "")
+        jumps = {}
+        if prof.get("jump"):
+            try:
+                prof = with_jump(name, {**self.config.profiles, name: prof})
+            except ValueError as exc:
+                QMessageBox.warning(parent, tr("Sprungserver"), str(exc))
+                return
+            jumps = self.jump_creds(prof, parent)
+            if jumps is None:
+                return
         key_prof = {**prof, "auth": "key"}
 
         def work(conn):
             msg = keys.install_public_key(conn, pub)
             conn.close()
             test = SshConnection(key_prof, paths.known_hosts_file())
-            test.connect(key_passphrase=passphrase)
+            test.connect(key_passphrase=passphrase, jump_creds=jumps)
             test.close()
             return msg
 
@@ -718,7 +775,7 @@ class MainWindow(QMainWindow):
             if on_done:
                 on_done(False)
 
-        self.run_ssh(prof, {"password": pw, "force_password": True}, work, ok, fail, parent)
+        self.run_ssh(prof, {"password": pw, "force_password": True, "jump_creds": jumps}, work, ok, fail, parent)
 
     # ================================================================== Befehle
     def run_cmd(self, cmd: str, on_done=None, *, as_root: bool = False, timeout: int = 600, title: str | None = None,
@@ -795,6 +852,8 @@ class MainWindow(QMainWindow):
             self.docker.refresh(quiet=True)
         elif w is self.services:
             self.services.refresh()
+        elif w is self.server_tab:
+            self.server_tab.refresh()
 
     def _refresh_current(self):
         w = self.tabs.currentWidget()
@@ -807,6 +866,29 @@ class MainWindow(QMainWindow):
             self.firewall.refresh()
         elif w is self.services:
             self.services.refresh()
+        elif w is self.server_tab:
+            self.server_tab.refresh()
+
+    # ================================================================== Warnungen
+    def _show_alerts(self):
+        items = self.watcher.open_problems() if self.watcher.on else []
+        self.alert_btn.setVisible(bool(items))
+        self.alert_btn.setText(f"⚠️ {len(items)}")
+        self.alert_btn.setToolTip(plain(self.masker.text("\n".join(f"{s}: {t}" if s else t for s, t, _u in items))))
+        self.server_tab.show_alerts()
+
+    def _alert_list(self):
+        items = self.watcher.open_problems()
+        QMessageBox.information(self, tr("Warnungen"), self.masker.text(
+            "\n\n".join(("🔴 " if u else "🟡 ") + (f"{s}: {t}" if s else t) for s, t, u in items) or tr("Gerade gibt es keine Warnungen.")))
+
+    def nativeEvent(self, event_type, message):
+        # Nie das Ergebnis von super() weitergeben: PyQt6 liefert (False, None), und an diesem None stürzt Qt ab.
+        try:
+            self.guard.native(event_type, message)
+        except Exception:  # noqa: BLE001 – kommt für jede Fenstermeldung, auch beim Auf- und Abbau: darf nie stören
+            pass
+        return False, 0
 
     def open_settings(self):
         from .settings import SettingsDialog
@@ -826,6 +908,8 @@ class MainWindow(QMainWindow):
             self._update_key_label()
             self.masker.set_terms(self.privacy_terms())
             self.sync_tab.on_profiles_changed()
+            self.watcher.profiles_changed(dlg.renames, dlg.deleted)
+            self.server_tab.on_profiles_changed()
             if self.config.data["check_updates"]:
                 self.check_updates()
             else:
@@ -838,10 +922,10 @@ class MainWindow(QMainWindow):
     def is_open(self) -> bool:
         return self.isVisible() and not self.isMinimized()
 
-    def notify(self, title: str, text: str, urgent: bool = False):
+    def notify(self, title: str, text: str, urgent: bool = False, target=None):
         """Meldung am Symbol neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest."""
         if self.config.data.get("notify", True) and not (self.is_open() and self.isActiveWindow()):
-            self.tray.message(self.masker.text(title), self.masker.text(text), urgent)
+            self.tray.message(self.masker.text(title), self.masker.text(text), urgent, target)
 
     def show_window(self):
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
@@ -851,6 +935,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        self.guard.register()
         QTimer.singleShot(300, self.sync_tab.show_questions)
 
     def changeEvent(self, ev):
@@ -948,11 +1033,13 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self.sync_tab.shutdown()
+        self.server_tab.shutdown()
         self.tray.hide()
         self.terminal.stop()
         self.tasks.cancel_all()
         self.disconnect_node(quiet=True)
         self.tasks.wait_all(2000)
+        self.watcher.shutdown()
         self.vault.lock()
         ev.accept()
         QApplication.quit()

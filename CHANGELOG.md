@@ -1,5 +1,62 @@
 # Changelog
 
+## 6.7.0 Beta 2
+
+### Fixed
+- **The program crashed on start** (6.7.0 Beta 1, all systems with real windows). The build now starts the finished program once and stops with a message if that fails
+- If the settings file is damaged and the profiles come from an old version 5 file, the message says so
+
+## 6.7.0 Beta 1
+
+### New: image preview
+- **JPEG, PNG, GIF, WebP (animated too), TIFF (also 16 bit), BMP and camera RAW** – CR3, CR2, NEF, ARW, DNG, RAF, ORF, RW2 and more
+- Works on the PC **and directly on the server**: of a RAW file only the embedded preview is transferred (usually less than 1 MB), full size when you zoom in
+- Browse the whole folder with ← / →, zoom, 100 %, rotate the view, full screen; camera, lens, exposure and date in the info line. Open with double-click, space or F3
+
+### New: tab "🩺 Server"
+- **History** – curves for CPU, RAM, disk and load for up to 30 days, with a forecast when the disk will be full. Nothing is installed on the server
+- **Security check** – SSH settings, open ports (including ports that Docker opens past ufw), firewall, missing updates, accounts, certificates, each with a fix. Read-only
+- **Cron jobs** – shown in plain words with the next run; create, edit, turn off, run now. Changes are refused if the crontab was changed on the server in the meantime
+- **Databases** – clean dumps of PostgreSQL, MySQL/MariaDB, MongoDB (containers or installed directly) and SQLite, now or on a schedule with a limit for old dumps. Passwords stay inside the container
+- **Port forwarding** – make databases and web interfaces of the server available on this PC only
+
+### New: warnings
+- Disk full, container crashed, server unreachable, backup overdue – as a notification and as a button in the header; every problem is reported once, then at most daily
+- "Monitor in the background" per profile for servers you are not connected to
+
+### New: connections
+- **Jump host** (another profile, like `ProxyJump`), also for sync and backups. The connection is never made directly if the jump host is unavailable
+- **Import from `~/.ssh/config`**
+- **One command on several servers** with the output of each
+
+### New: files
+- **Permissions and owner** in a dialog – recursive without making files executable by accident
+- **Pack and unpack** on the server (tar.gz, tar.zst, tar.xz, zip; unpacks 7z and rar if installed), always into a new folder
+
+### Settings and safety
+- Settings are copied every day and **restored automatically if the file is damaged** (before: the app started empty without a word)
+- **Export and import** of all settings including the encrypted vault, without private SSH keys. Imported sync pairs start paused on a new computer
+- **Vault locks itself** after a pause or when Windows is locked (optional)
+- **Question before pasting several lines** into the terminal when they would run at once
+- **Light theme**
+
+## 6.6.0 Beta 3
+
+Security release – please update, especially on Windows.
+
+### Security
+- **Downloads can no longer leave the chosen folder.** File names come from the server; a name such as `..\..\x.bat` is legal on Linux but a path on Windows. A manipulated server – or anyone allowed to create files in a folder you download – could have placed files elsewhere on the PC. Such names are now refused and listed. The folder sync was already protected
+- **File names are never treated as HTML.** A file called `<img src=…>` could make a message or the progress window load an image, on Windows even from a foreign network share. All messages, tooltips and labels with names from the server are plain text now
+- **Daemon 5.2.3:** protected files (`/etc/shadow`, `sudoers` …) are now also recognised when the path leads through a linked folder; partial uploads never follow links, owner and permissions are set on the open file instead of by name
+- **Terminal:** control characters are removed when pasting, so copied text cannot leave paste mode unnoticed and run commands
+- **Sync core 0.2.1:** PyO3 updated to 0.29 (two advisories for the old version; the affected functions were not used here)
+- **Vault:** stronger key derivation (scrypt N = 2^17). Existing vaults are upgraded when they are opened next time; the master password stays the same
+
+### Fixed
+- **Editor:** if the file was changed or deleted while it was open, saving now asks first instead of silently overwriting. With "No" your text is copied to the clipboard
+- A command with endless output can no longer fill the memory of the server or the PC
+- Terminal: an escape sequence that never ends (e.g. `cat` on a binary file) no longer swallows all further output
+
 ## 6.6.0 Beta 2
 
 ### New: English user interface

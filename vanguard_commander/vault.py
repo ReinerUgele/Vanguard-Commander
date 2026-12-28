@@ -3,7 +3,7 @@
 """Verschlüsselter Tresor für Passwörter (SSH-Passwort, sudo-Passwort, Key-Passphrase).
 
 Format (JSON, Datei vault.bin):
-  {"v": 1, "kdf": "scrypt", "n": 32768, "r": 8, "p": 1,
+  {"v": 1, "kdf": "scrypt", "n": 131072, "r": 8, "p": 1,
    "salt": b64, "nonce": b64, "ct": b64}
 Verschlüsselung: AES-256-GCM, Schlüssel per scrypt aus dem Master-Passwort.
 Das Master-Passwort wird nie gespeichert; entsperrt bleibt der Tresor nur im Arbeitsspeicher.
@@ -25,6 +25,7 @@ from .i18n import tr
 from . import paths
 
 _AAD = b"vanguard-vault-v1"
+_N = 2 ** 17          # scrypt-Aufwand (128 MB Speicher je Versuch); ältere Tresore haben 2 ** 15
 _FIELDS = ("ssh_password", "sudo_password", "key_passphrase")
 FIELD_LABELS = {
     "ssh_password": tr("SSH-Passwort"),
@@ -64,8 +65,8 @@ class Vault:
     def create(self, master_password: str) -> None:
         if len(master_password) < 8:
             raise VaultError(tr("Das Master-Passwort muss mindestens 8 Zeichen haben."))
-        self._params = {"n": 2 ** 15, "r": 8, "p": 1, "salt": os.urandom(16)}
-        self._key = _derive(master_password, self._params["salt"], 2 ** 15, 8, 1)
+        self._params = {"n": _N, "r": 8, "p": 1, "salt": os.urandom(16)}
+        self._key = _derive(master_password, self._params["salt"], _N, 8, 1)
         self._data = {"profiles": {}}
         self.save()
 
@@ -87,13 +88,23 @@ class Vault:
         self._params = {"n": n, "r": r, "p": p, "salt": salt}
         self._data = json.loads(plain.decode("utf-8"))
         self._data.setdefault("profiles", {})
+        if n < _N:                                    # Tresor einer älteren Fassung: beim Öffnen verstärken
+            try:
+                self._rekey(master_password)
+            except OSError:
+                self._key, self._params = key, {"n": n, "r": r, "p": p, "salt": salt}
+
+    def _rekey(self, password: str) -> None:
+        self._params = {"n": _N, "r": 8, "p": 1, "salt": os.urandom(16)}
+        self._key = _derive(password, self._params["salt"], _N, 8, 1)
+        self.save()
 
     def change_password(self, new_password: str) -> None:
         self._require()
         if len(new_password) < 8:
             raise VaultError(tr("Das Master-Passwort muss mindestens 8 Zeichen haben."))
-        self._params = {"n": 2 ** 15, "r": 8, "p": 1, "salt": os.urandom(16)}
-        self._key = _derive(new_password, self._params["salt"], 2 ** 15, 8, 1)
+        self._params = {"n": _N, "r": 8, "p": 1, "salt": os.urandom(16)}
+        self._key = _derive(new_password, self._params["salt"], _N, 8, 1)
         self.save()
 
     def save(self) -> None:

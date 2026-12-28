@@ -7,9 +7,10 @@ from __future__ import annotations
 import re
 
 from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
 from ..i18n import tr
+from .msgbox import QMessageBox
 from .theme import button
 
 PORT_RE = re.compile(r"^\d{1,5}(:\d{1,5})?(/(tcp|udp))?$")

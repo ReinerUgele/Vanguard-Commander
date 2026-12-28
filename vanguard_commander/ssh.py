@@ -21,6 +21,9 @@ from .i18n import tr
 from .config import clean_host, effective_key_path
 
 
+MAX_OUTPUT = 256 * 1024 * 1024        # mehr Ausgabe eines Befehls behält der Commander nicht im Speicher
+
+
 class SshError(Exception):
     pass
 
@@ -78,13 +81,16 @@ class SshConnection:
         self._lock = threading.Lock()
         self._reconnect_lock = threading.Lock()
         self._creds: dict[str, Any] = {}
+        self._jump: SshConnection | None = None        # Verbindung zum Sprungserver, falls das Profil einen hat
         self.reconnects = 0
 
     # --- Aufbau ----------------------------------------------------------------
     def connect(self, password: str = "", key_passphrase: str = "", accept_fp: str | None = None,
-                force_password: bool = False) -> None:
+                force_password: bool = False, jump_creds: dict | None = None) -> None:
+        """``jump_creds``: Zugangsdaten je Sprungserver, {Profilname: {"password" | "key_passphrase": …}}"""
         # für reconnect() im Speicher behalten (nie auf Platte); der Server-Schlüssel ist danach bekannt
-        self._creds = {"password": password, "key_passphrase": key_passphrase, "force_password": force_password}
+        self._creds = {"password": password, "key_passphrase": key_passphrase, "force_password": force_password,
+                       "jump_creds": jump_creds}
         host = clean_host(self.profile.get("host", ""))[0]
         user = self.profile.get("ssh_user", "").strip()
         if not host or not user:
@@ -119,24 +125,26 @@ class SshConnection:
             kwargs["allow_agent"] = False
         if password:
             kwargs["password"] = password
+        if self.profile.get("jump"):
+            kwargs["sock"] = self._through_jump(host, port, accept_fp, jump_creds or {})
 
         try:
             client.connect(**kwargs)
         except HostKeyUnknown:
-            client.close()
+            self._abort(client)
             raise
         except paramiko.BadHostKeyException as exc:
-            client.close()
+            self._abort(client)
             raise HostKeyChanged(
                 tr("ACHTUNG: Der Server-Schlüssel von {0} hat sich geändert! Das kann ein Angriff sein "
                    "oder der Server wurde neu installiert. Verbindung abgebrochen.\n"
                    "Wenn die Änderung bekannt ist: Eintrag für {1} in {2} entfernen.", host, host, self.known_hosts)
             ) from exc
         except paramiko.PasswordRequiredException as exc:
-            client.close()
+            self._abort(client)
             raise AuthNeeded("key_passphrase", tr("Der Schlüssel {0} ist mit einer Passphrase geschützt.", key_path.name)) from exc
         except paramiko.AuthenticationException as exc:
-            client.close()
+            self._abort(client)
             if password:
                 raise AuthRejected(tr("Anmeldung abgelehnt – Passwort oder Schlüssel stimmt nicht.")) from exc
             if use_key:
@@ -144,10 +152,10 @@ class SshConnection:
                                                 "(noch nicht hinterlegt?).")) from exc
             raise AuthNeeded("password", tr("Für diese Anmeldung wird das SSH-Passwort benötigt.")) from exc
         except (socket.timeout, TimeoutError) as exc:
-            client.close()
+            self._abort(client)
             raise SshError(tr("Zeitüberschreitung beim Verbinden mit {0}:{1}.", host, port)) from exc
         except (OSError, paramiko.SSHException) as exc:
-            client.close()
+            self._abort(client)
             raise SshError(tr("Verbindung zu {0}:{1} fehlgeschlagen: {2}", host, port, exc)) from exc
 
         transport = client.get_transport()
@@ -165,12 +173,52 @@ class SshConnection:
             rc, out, _ = self.exec("printf %s \"$HOME\"", timeout=10)
             self.home = out.strip() if rc == 0 else f"/home/{user}"
 
+    def _abort(self, client) -> None:
+        client.close()
+        self._close_jump()
+
+    def _through_jump(self, host: str, port: int, accept_fp: str | None, creds: dict):
+        """Kanal zum Ziel über den Sprungserver. Die Anmeldung am Ziel läuft verschlüsselt hindurch – der Sprungserver
+        sieht weder Passwort noch Daten, und der Schlüssel des Ziels wird wie immer geprüft."""
+        if not self.profile.get("_jump"):              # nie still am Sprungserver vorbei direkt verbinden
+            raise SshError(tr("Der Sprungserver „{0}“ ist nicht verfügbar.", self.profile["jump"]))
+        name, prof = self.profile["_jump"]
+        self._close_jump()
+        jump = SshConnection(prof, self.known_hosts)
+        try:
+            jump.connect(accept_fp=accept_fp, jump_creds=creds, **creds.get(name, {}))
+            chan = jump.transport.open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=15)
+        except (HostKeyUnknown, HostKeyChanged):
+            jump.close()
+            raise
+        except AuthNeeded as exc:
+            jump.close()
+            raise SshError(tr("Sprungserver „{0}“: {1}\nBitte einmal direkt mit ihm verbinden und das Passwort im Tresor "
+                              "speichern.", name, exc)) from exc
+        except AuthRejected as exc:
+            jump.close()
+            raise SshError(tr("Sprungserver „{0}“: {1}", name, exc)) from exc
+        except paramiko.ChannelException as exc:
+            jump.close()
+            raise SshError(tr("Der Sprungserver „{0}“ erreicht {1}:{2} nicht ({3}).", name, host, port, exc.text)) from exc
+        except (OSError, SshError, paramiko.SSHException) as exc:
+            jump.close()
+            raise SshError(tr("Sprungserver „{0}“: {1}", name, exc)) from exc
+        self._jump = jump
+        return chan
+
+    def _close_jump(self) -> None:
+        jump, self._jump = self._jump, None
+        if jump is not None:
+            jump.close()
+
     def close(self) -> None:
         if self.client is not None:
             try:
                 self.client.close()
             finally:
                 self.client = None
+        self._close_jump()
 
     @property
     def transport(self) -> paramiko.Transport:
@@ -219,6 +267,8 @@ class SshConnection:
                 while chan.recv_stderr_ready():
                     err += chan.recv_stderr(65536)
                     moved = True
+                if len(out) + len(err) > MAX_OUTPUT:
+                    raise SshError(tr("Mehr als {0} MB Ausgabe – abgebrochen: {1}", MAX_OUTPUT >> 20, command[:80]))
                 if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
                     break
                 if not moved:

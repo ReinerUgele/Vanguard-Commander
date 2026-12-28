@@ -1,6 +1,43 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The Vanguard Commander Authors (siehe AUTHORS)
-APP_QSS = """
+"""Farben und Knöpfe. Alle Farben im Code sind die des dunklen Designs; im hellen übersetzt ``css()`` sie.
+
+Das Design steht beim Start fest (Einstellungen → Allgemein), ein Wechsel gilt nach dem Neustart."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+
+# dunkel → hell. Kein Ergebnis darf selbst als Schlüssel vorkommen, sonst würde doppelt übersetzt (Test wacht darüber).
+_LIGHT = {
+    "#1e1e24": "#f4f5f8", "#14161a": "#fefefe", "#21252b": "#fdfdfe", "#282c34": "#e4e8ef", "#2c313a": "#d9dee6",
+    "#3e4451": "#bcc6d6", "#abb2bf": "#24292f", "#d7dae0": "#1b1f24", "#c5cad3": "#2a3038", "#ffffff": "#101317",
+    "#5c6370": "#69717d", "#7f848e": "#59616c", "#61afef": "#0b62b8", "#98c379": "#2c7a34", "#e06c75": "#c0282f",
+    "#e5c07b": "#8a5a00", "#c678dd": "#8a2da5", "#2e7d32": "#8fd19a", "#242830": "#eceff4", "#3a414c": "#c2cad6",
+    "#1d2a22": "#ddf3e0", "#335f3b": "#8cc695", "#1f3d2a": "#d3f3da", "#4a3b1a": "#fff0bf", "#22262e": "#edeff3",
+}
+
+
+def _configured() -> str:
+    from .. import paths
+    try:
+        value = json.loads((paths.config_dir() / "profiles.json").read_text(encoding="utf-8")).get("theme")
+    except (OSError, ValueError, AttributeError):
+        return "dark"
+    return value if value in ("dark", "light") else "dark"
+
+
+LIGHT = (os.environ.get("VANGUARD_THEME") or _configured()) == "light"
+
+
+def css(text: str) -> str:
+    """Farben eines Stils an das gewählte Design anpassen."""
+    return re.sub(r"#[0-9a-f]{6}\b", lambda m: _LIGHT.get(m[0], m[0]), text) if LIGHT else text
+
+
+APP_QSS = css("""
 QWidget { background-color: #1e1e24; color: #abb2bf; font-size: 11px; }
 QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
     background-color: #21252b; color: #abb2bf; border: 1px solid #3e4451; padding: 3px 5px; border-radius: 3px; }
@@ -21,9 +58,9 @@ QProgressBar { border: 1px solid #3e4451; border-radius: 4px; text-align: center
     color: #ffffff; font-weight: bold; }
 QProgressBar::chunk { background-color: #2e7d32; border-radius: 3px; }
 QToolTip { background-color: #282c34; color: #d7dae0; border: 1px solid #3e4451; }
-"""
+""")
 
-GREEN, RED, YELLOW, BLUE, GREY = "#98c379", "#e06c75", "#e5c07b", "#61afef", "#5c6370"
+GREEN, RED, YELLOW, BLUE, GREY = (css(x) for x in ("#98c379", "#e06c75", "#e5c07b", "#61afef", "#5c6370"))
 
 
 # Gedämpfte Knopf-Farben: dunkler Hintergrund, farbige gut lesbare Schrift, farbiger Rand.
@@ -38,21 +75,29 @@ _SOFT = {
     "#2c313a": ("#242830", "#c5cad3", "#3a414c"),   # neutral
     "#3e4451": ("#242830", "#c5cad3", "#3a414c"),
 }
+# dieselben Schlüssel im hellen Design
+_SOFT_LIGHT = {
+    "#2e7d32": ("#dff2e2", "#1c6426", "#9fd0a8"), "#8b1e1e": ("#fbe4e5", "#a51f27", "#e4a9ad"),
+    "#5a1e1e": ("#fbe4e5", "#a51f27", "#e4a9ad"), "#1f3a58": ("#e3edf8", "#174f8a", "#adc8e6"),
+    "#223344": ("#e3edf8", "#174f8a", "#adc8e6"), "#2b2d42": ("#fbf1d9", "#7a5000", "#e0c98f"),
+    "#2c313a": ("#eceff4", "#2a3038", "#c2cad6"), "#3e4451": ("#eceff4", "#2a3038", "#c2cad6"),
+}
 _DEFAULT_FG = ("#abb2bf", "#ffffff", "#1e2530", "")
 
 
 def button_style(bg: str = "#1f3a58", fg: str = "") -> str:
-    back, text, border = _SOFT.get(bg.lower(), (bg, "#c5cad3", "#3a414c"))
+    back, text, border = (_SOFT_LIGHT if LIGHT else _SOFT).get(bg.lower(), (bg, css("#c5cad3"), css("#3a414c")))
     if fg and fg.lower() not in _DEFAULT_FG:
-        text = fg  # ausdrücklich gewünschte Schriftfarbe (z. B. gelb für Live-Funktionen) behalten
+        text = css(fg)  # ausdrücklich gewünschte Schriftfarbe (z. B. gelb für Live-Funktionen) behalten
     from PyQt6.QtGui import QColor
-    hover = QColor(back).lighter(135).name()
+    hover = (QColor(back).darker(107) if LIGHT else QColor(back).lighter(135)).name()
+    checked = ("#f1def7", "#7a2396", "#c79bd6") if LIGHT else ("#3a2c47", "#e3b5f5", "#c678dd")
     return (f"QPushButton {{ background-color: {back}; color: {text}; border: 1px solid {border}; "
             f"border-radius: 4px; padding: 4px 10px; font-weight: 600; }}"
             f"QPushButton:hover {{ background-color: {hover}; border-color: {text}; }}"
             f"QPushButton:pressed {{ background-color: {back}; }}"
-            f"QPushButton:checked {{ background-color: #3a2c47; color: #e3b5f5; border-color: #c678dd; }}"
-            f"QPushButton:disabled {{ color: #5c6370; border-color: #2c313a; }}")
+            f"QPushButton:checked {{ background-color: {checked[0]}; color: {checked[1]}; border-color: {checked[2]}; }}"
+            + css("QPushButton:disabled { color: #5c6370; border-color: #2c313a; }"))
 
 
 def button(text: str, handler=None, bg: str = "#1f3a58", fg: str = "", tip: str = ""):
@@ -135,12 +180,15 @@ def nav_icon(kind: str, color: str, size: int = 20):
 def _icon_button_style(color: str, pad: int) -> str:
     from PyQt6.QtGui import QColor
     c = QColor(color)
-    back, hover, border = c.darker(420).name(), c.darker(260).name(), c.darker(170).name()
+    if LIGHT:
+        back, hover, border = (QColor.fromHslF(max(c.hslHueF(), 0.0), c.hslSaturationF() * 0.7, x).name() for x in (0.95, 0.88, 0.72))
+    else:
+        back, hover, border = c.darker(420).name(), c.darker(260).name(), c.darker(170).name()
     return (f"QPushButton {{ background-color: {back}; color: {color}; border: 1px solid {border}; "
             f"border-radius: 4px; padding: 3px {pad}px; font-weight: 600; }}"
             f"QPushButton:hover {{ background-color: {hover}; border-color: {color}; }}"
             f"QPushButton:pressed {{ background-color: {back}; }}"
-            f"QPushButton:disabled {{ color: #5c6370; border-color: #2c313a; }}")
+            + css("QPushButton:disabled { color: #5c6370; border-color: #2c313a; }"))
 
 
 def icon_button(kind: str, handler, color: str, tip: str, text: str = "", size: int = 20):

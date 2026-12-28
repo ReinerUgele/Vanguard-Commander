@@ -14,11 +14,12 @@ import sys
 import pyte
 from PyQt6.QtCore import QEvent, QRect, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QShortcut
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMenu, QMessageBox, QTabWidget, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QTabWidget, QVBoxLayout, QWidget
 
 from ..i18n import tr
 from ..termfilter import AcsTranslator
-from .theme import button
+from .msgbox import QMessageBox
+from .theme import GREEN, GREY, YELLOW, button
 
 PALETTE = {
     "black": "#3f4451", "red": "#e06c75", "green": "#98c379", "brown": "#e5c07b", "yellow": "#e5c07b",
@@ -49,6 +50,13 @@ _ARROWS = {K.Key_Up.value: b"A", K.Key_Down.value: b"B", K.Key_Right.value: b"C"
 _CTRL_EXTRA = {K.Key_Space.value: b"\x00", K.Key_BracketLeft.value: b"\x1b", K.Key_Backslash.value: b"\x1c",
                K.Key_BracketRight.value: b"\x1d", K.Key_AsciiCircum.value: b"\x1e", K.Key_Underscore.value: b"\x1f"}
 IS_MAC = sys.platform == "darwin"
+
+
+def paste_bytes(text: str) -> bytes:
+    """Eingefügter Text ohne Steuerzeichen (außer Tab und Zeilenende): Ein kopierter Text könnte sonst unsichtbar
+    den Einfüge-Modus beenden (ESC [201~) und den Rest wie getippt ausführen lassen."""
+    text = text.replace("\r\n", "\r").replace("\n", "\r")
+    return "".join(c for c in text if c in "\t\r" or not (ord(c) < 32 or 127 <= ord(c) < 160)).encode("utf-8", "replace")
 
 
 def _monospace_font(size: int) -> QFont:
@@ -90,6 +98,7 @@ class TerminalWidget(QWidget):
 
     def __init__(self, font_size: int = 11, parent=None, masker=None):
         super().__init__(parent)
+        self.confirm_paste = None              # Rückfrage vor mehreren Zeilen: Funktion(Text) → bool
         self.masker = masker   # Datenschutz-Modus (privacy.Masker) – nur Anzeige
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
@@ -292,7 +301,11 @@ class TerminalWidget(QWidget):
         text = QGuiApplication.clipboard().text()
         if not text:
             return
-        data = text.replace("\r\n", "\r").replace("\n", "\r").encode("utf-8")
+        data = paste_bytes(text)
+        # Ohne Einfüge-Modus führt die Shell jede Zeile sofort aus – vorher zeigen, was da kommt
+        if b"\r" in data.rstrip(b"\r") and MODE_BRACKETED_PASTE not in self.screen.mode and self.confirm_paste is not None and \
+                not self.confirm_paste(data.decode("utf-8", "replace").replace("\r", "\n")):
+            return
         if MODE_BRACKETED_PASTE in self.screen.mode:
             data = b"\x1b[200~" + data + b"\x1b[201~"
         self.scroll_to_bottom()
@@ -471,7 +484,8 @@ class TerminalTab(QWidget):
         bar.addWidget(button("A+", lambda: self._font(+1), bg="#2c313a", tip=tr("Schrift größer")))
         bar.addStretch()
         self.status = QLabel(tr("Keine Sitzung"))
-        self.status.setStyleSheet("color: #5c6370;")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setStyleSheet(f"color: {GREY};")
         bar.addWidget(self.status)
         v.addLayout(bar)
         self.sessions = QTabWidget()
@@ -532,10 +546,28 @@ class TerminalTab(QWidget):
             return
         sess = TerminalSession(self.main.config.data.get("terminal_font_size", 11), masker=self.main.masker)
         sess.state_changed.connect(lambda s=sess: self._session_changed(s))
+        sess.term.confirm_paste = self._confirm_paste
         idx = self.sessions.addTab(sess, "…")
         self.sessions.setCurrentIndex(idx)
         sess.pending = command
         QTimer.singleShot(0, lambda: sess.is_running() or self._start_session(sess))  # erst nach dem Layout (richtige Größe)
+
+    def _confirm_paste(self, text: str) -> bool:
+        if not self.main.config.data.get("paste_confirm", True):
+            return True
+        lines = text.rstrip("\n").split("\n")
+        shown = "\n".join(x[:120] for x in lines[:12]) + (tr("\n… und {0} weitere", len(lines) - 12) if len(lines) > 12 else "")
+        box = QMessageBox(QMessageBox.Icon.Warning, tr("Mehrere Zeilen einfügen"), "",
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        box.setText(tr("{0} Zeilen einfügen? Jede wird sofort ausgeführt:\n\n{1}", len(lines), self.main.masker.text(shown)))
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        keep = QCheckBox(tr("Nicht mehr fragen"))
+        box.setCheckBox(keep)
+        yes = box.exec() == QMessageBox.StandardButton.Yes
+        if yes and keep.isChecked():
+            self.main.config.data["paste_confirm"] = False
+            self.main.config.save()
+        return yes
 
     def _start_session(self, sess: TerminalSession) -> None:
         conn = self._conn()
@@ -582,10 +614,10 @@ class TerminalTab(QWidget):
         running = sum(s.is_running() for s in self._all())
         if not self.sessions.count():
             self.status.setText(tr("Keine Sitzung"))
-            self.status.setStyleSheet("color: #5c6370;")
+            self.status.setStyleSheet(f"color: {GREY};")
         else:
             self.status.setText(tr("{0} von {1} Sitzung(en) aktiv", running, self.sessions.count()))
-            self.status.setStyleSheet(f"color: {'#98c379' if running else '#e5c07b'};")
+            self.status.setStyleSheet(f"color: {GREEN if running else YELLOW};")
 
     def refresh_privacy(self) -> None:
         for s in self._all():

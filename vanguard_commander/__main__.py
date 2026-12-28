@@ -2,10 +2,17 @@
 # Copyright (C) 2026 The Vanguard Commander Authors (siehe AUTHORS)
 """Start: python -m vanguard_commander"""
 
+import os
 import sys
+
+PROBE = "--startprobe"             # Bau und Tests: Fenster mit leeren Einstellungen kurz öffnen und wieder beenden
 
 
 def main() -> int:
+    probe = PROBE in sys.argv
+    if probe:                      # vor allen anderen Importen: nie die echten Einstellungen anfassen
+        import tempfile
+        os.environ["VANGUARD_CONFIG_DIR"] = tempfile.mkdtemp(prefix="vanguard-probe-")
     from PyQt6.QtWidgets import QApplication
 
     from . import APP_NAME, applog, autostart
@@ -38,6 +45,21 @@ def main() -> int:
     icon = resource_path("vanguard_commander/resources/vanguard.png")
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
+    if probe:
+        from PyQt6.QtCore import QTimer
+        win = MainWindow()
+        win._first_start = lambda: None
+        win.show()
+        for i in range(win.tabs.count()):         # jeder Reiter muss sich öffnen lassen
+            QTimer.singleShot(500 + 250 * i, lambda i=i: win.tabs.setCurrentIndex(i))
+        QTimer.singleShot(4000, win.quit_app)
+        QTimer.singleShot(20000, lambda: app.exit(3))
+        code = app.exec()
+        import logging
+        import shutil
+        logging.shutdown()                        # gibt die Protokolldatei frei (Windows)
+        shutil.rmtree(os.environ["VANGUARD_CONFIG_DIR"], ignore_errors=True)
+        return code
     from .ui.tray import SingleInstance
     single = SingleInstance()
     if not single.first(wake=not hidden):         # läuft schon: dessen Fenster zeigen, hier beenden

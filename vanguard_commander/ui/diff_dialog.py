@@ -9,14 +9,16 @@ import posixpath
 from pathlib import Path
 
 from PyQt6.QtGui import QColor, QFont, QTextBlockFormat, QTextCursor
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QVBoxLayout
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout
 
 from ..i18n import tr
-from .theme import GREEN, GREY, button, fmt_bytes
+from .msgbox import QMessageBox
+from .theme import GREEN, GREY, button, css, fmt_bytes
 
 LIMIT = 2 * 1024 * 1024
 MAX_LINES = 20000
-ONLY, CHANGED, GAP = "#1f3d2a", "#4a3b1a", "#22262e"
+ONLY, CHANGED, GAP = css("#1f3d2a"), css("#4a3b1a"), css("#22262e")
 
 
 def decode(data: bytes) -> str | None:
@@ -69,14 +71,16 @@ class DiffDialog(QDialog):
         self.views = []
         for head, lines in zip(heads, (la, lb)):
             col = QVBoxLayout()
-            lab = QLabel(head)
+            lab = QLabel()
+            lab.setTextFormat(Qt.TextFormat.PlainText)
+            lab.setText(head)
             lab.setStyleSheet(f"color: {GREEN if '★' in head else GREY}; font-weight: 600;")
             col.addWidget(lab)
             view = QPlainTextEdit()
             view.setReadOnly(True)
             view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
             view.setFont(QFont("Consolas", 10))
-            view.setStyleSheet("background-color: #14161a;")
+            view.setStyleSheet(css("background-color: #14161a;"))
             view.setPlainText("\n".join(t for t, _k in lines))
             self._paint(view, [k for _t, k in lines])
             col.addWidget(view)

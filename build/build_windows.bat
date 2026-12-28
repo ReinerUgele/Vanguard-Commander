@@ -29,6 +29,12 @@ echo [5/6] Tests ...
 python -m unittest discover -s tests || goto :fehler
 echo [6/6] Baue die Exe mit PyInstaller ...
 pyinstaller --noconfirm --clean --workpath .pyi-work build\vanguard_commander.spec || goto :fehler
+echo Startprobe: das Fenster geht kurz auf und schliesst sich wieder ...
+start "" /wait dist\VanguardCommander.exe --startprobe
+if not "%errorlevel%"=="0" (
+    echo   Die Exe ist gebaut, startet aber nicht richtig ^(Code %errorlevel%^).
+    goto :fehler
+)
 echo.
 echo Fertig: %CD%\dist\VanguardCommander.exe
 if not defined CI pause

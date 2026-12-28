@@ -64,11 +64,11 @@ mod py {
         }
         fn marker_dirs(&self, py: Python<'_>, rels: Vec<String>) -> Vec<(String, String)> {
             let r = &self.0;
-            py.allow_threads(|| r.marker_dirs(&rels))
+            py.detach(|| r.marker_dirs(&rels))
         }
         fn keep(&self, py: Python<'_>, rels: Vec<String>) -> Vec<bool> {
             let r = &self.0;
-            py.allow_threads(|| r.keep(&rels))
+            py.detach(|| r.keep(&rels))
         }
     }
 
@@ -77,18 +77,18 @@ mod py {
     #[allow(clippy::type_complexity)]
     fn list_local(py: Python<'_>, root: PathBuf, rules: &Rules) -> (Vec<(String, i64, f64)>, Vec<String>, Vec<String>) {
         let r = &rules.0;
-        let out = py.allow_threads(|| local::list_local(&root, r));
+        let out = py.detach(|| local::list_local(&root, r));
         (out.files, out.busy, out.unreadable)
     }
 
     #[pyfunction]
     fn sha256_files(py: Python<'_>, root: PathBuf, rels: Vec<String>) -> HashMap<String, String> {
-        py.allow_threads(|| local::sha256_files(&root, &rels).into_iter().collect())
+        py.detach(|| local::sha256_files(&root, &rels).into_iter().collect())
     }
 
     #[pyfunction]
     fn sha256_paths(py: Python<'_>, paths: Vec<String>) -> HashMap<String, String> {
-        py.allow_threads(|| local::sha256_paths(&paths).into_iter().collect())
+        py.detach(|| local::sha256_paths(&paths).into_iter().collect())
     }
 
     #[pyfunction]
@@ -129,7 +129,7 @@ mod py {
         case_insensitive: bool,
         windows_names: bool,
     ) -> (Vec<PyAction>, HashMap<String, String>, HashMap<String, String>) {
-        let out = py.allow_threads(|| {
+        let out = py.detach(|| {
             dec::decide(Input {
                 rels: &rels,
                 l: &l,

@@ -5,21 +5,25 @@
 from __future__ import annotations
 
 import copy
+import html
+import sys
+import time
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QPlainTextEdit, QPushButton, QScrollArea,
     QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..i18n import LANGUAGES, language, system_language, tr
-from .. import autostart, keys, paths, remember
-from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile, rename_profile_in_pairs
+from .. import autostart, configbackup, keys, paths, remember
+from ..config import DEVICE_TEMPLATES, effective_key_path, new_profile, normalize_profile, rename_profile_in_jumps, rename_profile_in_pairs
 from ..vault import FIELD_LABELS, VaultError
 from .dialogs import MasterPasswordDialog, PasswordDialog
-from .theme import button_style, GREEN, GREY, YELLOW, button
+from .msgbox import QMessageBox
+from .theme import GREEN, GREY, LIGHT, YELLOW, button, button_style
 
 
 class SettingsDialog(QDialog):
@@ -80,6 +84,8 @@ class SettingsDialog(QDialog):
         new_menu = QMenu(new_btn)
         for label, pname, values, hint in DEVICE_TEMPLATES:
             new_menu.addAction(label, lambda n=pname, v=values, h=hint: self._add(n, v, h))
+        new_menu.addSeparator()
+        new_menu.addAction(tr("📥 Aus SSH-Konfiguration (~/.ssh/config) …"), self._import_ssh)
         new_btn.setMenu(new_menu)
         row.addWidget(new_btn)
         row.addWidget(button(tr("⧉ Kopie"), self._duplicate, tip=tr("Gewähltes Profil kopieren")))
@@ -106,6 +112,15 @@ class SettingsDialog(QDialog):
         form.addRow("Host / IP:", self.f_host)
         form.addRow(tr("SSH-Port:"), self.f_port)
         form.addRow(tr("SSH-Benutzer:"), self.f_user)
+        self.f_jump = QComboBox()
+        self.f_jump.setToolTip(tr("Verbindung über einen anderen Server (Profil) hinweg, wie ProxyJump bei ssh – für Rechner, die von hier aus "
+                                  "nicht direkt erreichbar sind.\nDer Sprungserver sieht dabei weder Passwort noch Daten."))
+        form.addRow(tr("Sprungserver:"), self.f_jump)
+        self.f_watch = QCheckBox(tr("Im Hintergrund überwachen"))
+        self.f_watch.setToolTip(tr("Alle 5 Minuten: Platte voll, Container abgestürzt, Server nicht erreichbar – und lückenlose Verlaufskurven.\n"
+                                   "Der Commander hält dafür eine eigene Verbindung (Zugangsdaten müssen gespeichert sein).\n"
+                                   "Für Geräte, die oft aus sind (NAS), besser ausgeschaltet lassen."))
+        form.addRow("", self.f_watch)
         right.addLayout(form)
 
         auth = QGroupBox(tr("Anmeldung"))
@@ -212,7 +227,19 @@ class SettingsDialog(QDialog):
         self.f_bm.setRowCount(0)
         for bm in p["bookmarks"]:
             self._bm_add(bm["name"], bm["path"])
+        self._fill_jump(p.get("jump", ""))
+        self.f_watch.setChecked(bool(p.get("watch")))
         self._update_key_info()
+
+    def _fill_jump(self, value: str):
+        self.f_jump.clear()
+        self.f_jump.addItem(tr("keiner – direkt verbinden"), "")
+        for name in self.data["profiles"]:
+            if name != self.current:
+                self.f_jump.addItem(name, name)
+        if value and self.f_jump.findData(value) < 0:
+            self.f_jump.addItem(tr("{0} (fehlt)", value), value)
+        self.f_jump.setCurrentIndex(max(0, self.f_jump.findData(value)))
 
     def _store_form(self) -> bool:
         """Übernimmt das Formular in self.data. Gibt False zurück, wenn der Name ungültig ist."""
@@ -231,6 +258,8 @@ class SettingsDialog(QDialog):
             "daemon_port": self.f_dport.value(), "remote_workdir": self.f_workdir.text(), "bookmarks": bms,
             "compose_search_paths": [x.strip() for x in self.f_csearch.text().replace(";", ",").split(",") if x.strip()],
             "compose_files": [x.strip() for x in self.f_cfiles.toPlainText().splitlines() if x.strip()],
+            "jump": self.f_jump.currentData() or "", "watch": self.f_watch.isChecked(),
+            "forwards": self.data["profiles"][self.current].get("forwards", []),        # gepflegt im Reiter „Server“
         })
         new_name = self.f_name.text().strip()
         if new_name and new_name != self.current:
@@ -242,6 +271,7 @@ class SettingsDialog(QDialog):
                 profiles = self.data["profiles"]
                 self.data["profiles"] = {(new_name if k == self.current else k): v for k, v in profiles.items()}
                 self.renames.append((self.current, new_name))
+                rename_profile_in_jumps(self.data["profiles"], self.current, new_name)
                 self._sync_profile_combos((self.current, new_name))
                 if self.data.get("active_profile") == self.current:
                     self.data["active_profile"] = new_name
@@ -274,6 +304,19 @@ class SettingsDialog(QDialog):
             self.f_name.setFocus()
             self.f_name.selectAll()
 
+    def _import_ssh(self):
+        from .sshconfig_dialog import SshConfigDialog
+        self._store_form()
+        dlg = SshConfigDialog(self, self.data["profiles"])
+        if not dlg.exec() or not dlg.profiles:
+            return
+        self.data["profiles"].update(dlg.profiles)
+        self._sync_profile_combos()
+        self.plist.addItems(list(dlg.profiles))
+        self.plist.setCurrentRow(self.plist.count() - len(dlg.profiles))
+        QMessageBox.information(self, tr("SSH-Konfiguration"), tr("{0} Profil(e) übernommen – gespeichert werden sie mit „💾 Speichern“.",
+                                                                  len(dlg.profiles)) + ("\n\n" + "\n".join(dlg.notes) if dlg.notes else ""))
+
     def _duplicate(self):
         if self.current is None:
             return
@@ -286,6 +329,12 @@ class SettingsDialog(QDialog):
 
     def _delete(self):
         if self.current is None:
+            return
+        name = self.current
+        users = [n for n, p in self.data["profiles"].items() if p.get("jump") == name]
+        if users:
+            QMessageBox.warning(self, tr("Profil löschen"), tr("„{0}“ ist der Sprungserver von: {1}\n\nBitte dort zuerst einen anderen Weg wählen.",
+                                                               name, ", ".join(users)))
             return
         if QMessageBox.question(self, tr("Profil löschen"), tr("Profil „{0}“ löschen? (Gespeicherte "
                                 "Passwörter dieses Profils werden aus dem Tresor entfernt.)", self.current)) != QMessageBox.StandardButton.Yes:
@@ -325,7 +374,7 @@ class SettingsDialog(QDialog):
         if p.exists():
             try:
                 fp = keys.fingerprint(keys.read_public_line(p))
-                self.key_info.setText(f"<span style='color:{GREEN};'>✔ {p.name} · {fp}</span>")
+                self.key_info.setText(f"<span style='color:{GREEN};'>✔ {html.escape(p.name)} · {fp}</span>")
             except Exception:  # noqa: BLE001
                 self.key_info.setText(tr("<span style='color:{0};'>Schlüssel vorhanden (Passphrase-geschützt)</span>", YELLOW))
         else:
@@ -592,6 +641,24 @@ class SettingsDialog(QDialog):
                                                    self._vault_refresh()), bg="#3e4451"))
         row.addStretch()
         v.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr("Von selbst sperren:")))
+        self.v_idle = QComboBox()
+        for minutes in (0, 5, 15, 30, 60, 240):
+            self.v_idle.addItem(tr("nach {0} Minuten ohne Eingabe", minutes) if minutes else tr("nie"), minutes)
+        self.v_idle.setCurrentIndex(max(0, self.v_idle.findData(self.data.get("vault_lock_min", 0))))
+        row.addWidget(self.v_idle)
+        self.v_screen = QCheckBox(tr("wenn Windows gesperrt wird"))
+        self.v_screen.setChecked(bool(self.data.get("vault_lock_screen")))
+        self.v_screen.setVisible(sys.platform.startswith("win"))
+        row.addWidget(self.v_screen)
+        row.addStretch()
+        v.addLayout(row)
+        lock = QLabel(tr("Bestehende Verbindungen laufen weiter. Braucht ein Sync oder eine Sicherung nach dem Sperren ein Passwort neu, wartet sie, bis "
+                         "du den Tresor öffnest. Mit „Auf diesem Rechner merken“ öffnet er sich von selbst wieder – dann bringt das Sperren wenig."))
+        lock.setWordWrap(True)
+        lock.setStyleSheet(f"color: {GREY};")
+        v.addWidget(lock)
         v.addStretch()
         self._vault_refresh()
         return w
@@ -600,6 +667,10 @@ class SettingsDialog(QDialog):
     def _general_tab(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        area.setWidget(w)
 
         def head(text):
             lab = QLabel(f"<b>{text}</b>")
@@ -622,6 +693,14 @@ class SettingsDialog(QDialog):
         self.g_lang.setCurrentIndex(max(0, self.g_lang.findData(self.data.get("language", ""))))
         self.g_lang.setToolTip(tr("Sprache der Oberfläche. Gilt ab dem nächsten Start."))
         row.addWidget(self.g_lang)
+        row.addSpacing(20)
+        row.addWidget(QLabel(tr("Design:")))
+        self.g_theme = QComboBox()
+        self.g_theme.addItem(tr("Dunkel"), "dark")
+        self.g_theme.addItem(tr("Hell"), "light")
+        self.g_theme.setCurrentIndex(max(0, self.g_theme.findData(self.data.get("theme"))))
+        self.g_theme.setToolTip(tr("Gilt ab dem nächsten Start. Das Terminal bleibt in beiden Designs dunkel."))
+        row.addWidget(self.g_theme)
         row.addStretch()
         v.addLayout(row)
 
@@ -633,6 +712,30 @@ class SettingsDialog(QDialog):
         self.g_notify = check(tr("Melden, wenn neue Dateien kommen oder etwas zu entscheiden ist"), "notify",
                               tr("Meldungen erscheinen neben der Uhr – nur, wenn du gerade nicht im Commander arbeitest."))
         self.g_notify.setEnabled(tray)
+        head(tr("Warnungen"))
+        self.g_alerts = check(tr("Warnen: Platte voll, Container abgestürzt, Server nicht erreichbar, Sicherung überfällig"), "alerts",
+                              tr("Geprüft wird alle 5 Minuten: der verbundene Server und alle Profile mit „Im Hintergrund überwachen“.\n"
+                                 "Jedes Problem wird einmal gemeldet, danach höchstens einmal am Tag."))
+        row = QHBoxLayout()
+        self.g_disk, self.g_backup = QSpinBox(), QSpinBox()
+        self.g_disk.setRange(50, 99)
+        self.g_disk.setSuffix(" %")
+        self.g_disk.setValue(int(self.data.get("disk_warn_pct", 90)))
+        self.g_backup.setRange(0, 365)
+        self.g_backup.setSpecialValueText(tr("nie"))
+        self.g_backup.setSuffix(tr(" Tagen"))
+        self.g_backup.setValue(int(self.data.get("backup_warn_days", 7)))
+        row.addWidget(QLabel(tr("Platte melden ab")))
+        row.addWidget(self.g_disk)
+        row.addSpacing(16)
+        row.addWidget(QLabel(tr("Sicherung melden nach")))
+        row.addWidget(self.g_backup)
+        row.addStretch()
+        v.addLayout(row)
+        head("Terminal")
+        self.g_paste = check(tr("Vor dem Einfügen mehrerer Zeilen nachfragen"), "paste_confirm",
+                             tr("Jede eingefügte Zeile führt der Server sofort aus. Gefragt wird nur, wenn das Programm im Terminal\n"
+                                "eingefügten Text nicht selbst erkennt (nano und neuere Shells tun das)."))
         head(tr("Hintergrund"))
         row = QHBoxLayout()
         row.addWidget(QLabel(tr("Beim Schließen des Fensters:")))
@@ -666,13 +769,72 @@ class SettingsDialog(QDialog):
         row.addWidget(button(tr("🔎 Jetzt nachsehen"), lambda: self.main.check_updates(manual=True, parent=self), bg="#2c313a"))
         row.addStretch()
         v.addLayout(row)
+        head(tr("Einstellungen sichern"))
+        lab = QLabel(tr("Jeden Tag entsteht von selbst eine Kopie der Einstellungen (die letzten {0} Tage). Für einen anderen Rechner oder als Reserve "
+                        "gibt es den Export: Profile, Sync-Paare, Befehle, bekannte Server und der verschlüsselte Tresor in einer Datei – ohne "
+                        "private SSH-Schlüssel.", configbackup.KEEP_DAYS))
+        lab.setWordWrap(True)
+        v.addWidget(lab)
+        row = QHBoxLayout()
+        row.addWidget(button(tr("📤 Exportieren …"), self._export))
+        row.addWidget(button(tr("📥 Importieren …"), self._import, bg="#2c313a"))
+        row.addStretch()
+        v.addLayout(row)
         v.addStretch()
-        return w
+        return area
+
+    def _export(self):
+        fn, _f = QFileDialog.getSaveFileName(self, tr("Einstellungen exportieren"),
+                                             str(Path.home() / f"vanguard-commander-{time.strftime('%Y-%m-%d')}.vcbackup"),
+                                             tr("Sicherung (*.vcbackup)"))
+        if not fn:
+            return
+        try:
+            names = configbackup.export(Path(fn))
+        except OSError as exc:
+            QMessageBox.warning(self, tr("Einstellungen exportieren"), str(exc))
+            return
+        QMessageBox.information(self, tr("Einstellungen exportieren"), tr("Gespeichert: {0}", fn) + "\n\n" + (
+            tr("Der Tresor ist mit dabei und bleibt verschlüsselt – zum Öffnen braucht es dein Master-Passwort.") if "vault.bin" in names else
+            tr("Einen Tresor gibt es nicht, es sind also keine Passwörter enthalten.")) + "\n" +
+            tr("Exportiert ist der zuletzt gespeicherte Stand."))
+
+    def _import(self):
+        fn, _f = QFileDialog.getOpenFileName(self, tr("Einstellungen importieren"), str(Path.home()), tr("Sicherung (*.vcbackup)"))
+        if not fn:
+            return
+        try:
+            files = configbackup.read(Path(fn))
+        except configbackup.BackupError as exc:
+            QMessageBox.warning(self, tr("Einstellungen importieren"), str(exc))
+            return
+        n, pairs, cmds = configbackup.summary(files)
+        if QMessageBox.warning(
+                self, tr("Einstellungen importieren"),
+                tr("Die Sicherung enthält {0} Profil(e), {1} Sync-Paar(e) und {2} eigene Befehle.\n\nSie ersetzt deine jetzigen Einstellungen{3}. "
+                   "Der jetzige Stand wird vorher gesichert, danach startet der Commander neu. Fortfahren?", n, pairs, cmds,
+                   tr(" samt Tresor") if "vault.bin" in files else ""),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            paused = configbackup.restore(files)
+        except (OSError, configbackup.BackupError) as exc:
+            QMessageBox.warning(self, tr("Einstellungen importieren"), str(exc))
+            return
+        self.main.config.frozen = True                    # der laufende Stand darf den importierten nicht mehr überschreiben
+        if paused:
+            QMessageBox.information(self, tr("Einstellungen importieren"), tr("{0} Sync-Paar(e) sind angehalten, weil dieser Rechner sie noch nie "
+                                    "abgeglichen hat. Schalte sie erst ein, wenn sie auf dem alten Rechner aus sind.", paused))
+        self.reject()
+        self.main.restart_wanted = True
+        QTimer.singleShot(0, self.main.quit_app)
 
     def _store_general(self) -> None:
         self.data.update(language=self.g_lang.currentData(), sync_background=self.g_bg.isChecked(), notify=self.g_notify.isChecked(),
                          close_action=self.g_close.currentData(), start_minimized=self.g_min.isChecked(),
-                         check_updates=self.g_upd.isChecked())
+                         check_updates=self.g_upd.isChecked(), theme=self.g_theme.currentData(), alerts=self.g_alerts.isChecked(),
+                         disk_warn_pct=self.g_disk.value(), backup_warn_days=self.g_backup.value(), paste_confirm=self.g_paste.isChecked(),
+                         vault_lock_min=self.v_idle.currentData(), vault_lock_screen=self.v_screen.isChecked())
         try:
             if self.g_auto.isEnabled() and self.g_auto.isChecked() != autostart.is_enabled():
                 (autostart.enable if self.g_auto.isChecked() else autostart.disable)()
@@ -769,7 +931,7 @@ class SettingsDialog(QDialog):
             for key in [k for k in self.main._session_secrets if k[0] == old]:
                 self.main._session_secrets[(new, key[1])] = self.main._session_secrets.pop(key)
         want = self.data.get("language") or system_language()
-        self.restart = want != language() and QMessageBox.question(
-            self, tr("Sprache"), tr("Die Sprache ändert sich mit dem nächsten Start. Commander jetzt neu starten?")) == \
+        self.restart = (want != language() or (self.data["theme"] == "light") != LIGHT) and QMessageBox.question(
+            self, tr("Sprache und Design"), tr("Sprache und Design ändern sich mit dem nächsten Start. Commander jetzt neu starten?")) == \
             QMessageBox.StandardButton.Yes
         self.accept()

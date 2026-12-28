@@ -33,6 +33,9 @@ PROFILE_TEMPLATE: dict[str, Any] = {
     "bookmarks": [],               # [{"name": "...", "path": "/..."}]
     "compose_files": [],           # zusätzlich zu den automatisch gefundenen Compose-Projekten
     "compose_search_paths": ["/opt", "/srv", "/home", "/root"],   # hier wird nach Compose-Dateien gesucht
+    "jump": "",                    # Profilname eines Sprungservers, über den die Verbindung läuft
+    "watch": False,                # im Hintergrund überwachen (Platte voll, Container abgestürzt, nicht erreichbar)
+    "forwards": [],                # Port-Weiterleitungen: [{"name", "lport", "host", "rport", "auto"}]
 }
 
 DEFAULT_CUSTOM_COMMANDS = DEFAULT_COMMANDS
@@ -47,6 +50,13 @@ APP_DEFAULTS: dict[str, Any] = {
     "check_updates": True,         # einmal am Tag bei GitHub nach einer neuen Version sehen
     "update_checked": 0,           # Zeitpunkt der letzten Prüfung
     "update_skipped": "",          # diese Version nicht mehr melden
+    "theme": "dark",               # dark | light
+    "vault_lock_min": 0,           # Tresor nach so vielen Minuten ohne Eingabe sperren (0 = nie)
+    "vault_lock_screen": False,    # Tresor sperren, wenn Windows gesperrt wird
+    "paste_confirm": True,         # vor dem Einfügen mehrerer Zeilen ins Terminal fragen
+    "alerts": True,                # Warnungen: Platte voll, Container abgestürzt, Server weg, Sicherung überfällig
+    "disk_warn_pct": 90,           # ab dieser Belegung wird gewarnt
+    "backup_warn_days": 7,         # so lange darf eine Sicherung höchstens her sein (0 = nicht warnen)
 }
 
 
@@ -97,13 +107,49 @@ def normalize_profile(raw: dict[str, Any]) -> dict[str, Any]:
     prof["compose_search_paths"] = [str(f).strip().rstrip("/") or "/" for f in prof.get("compose_search_paths") or []
                                     if isinstance(f, str) and str(f).strip().startswith("/")] \
         or list(PROFILE_TEMPLATE["compose_search_paths"])
-    for key in ("host", "ssh_user", "ssh_key", "remote_workdir"):
+    prof["watch"] = bool(prof.get("watch"))
+    prof["forwards"] = [f for f in (normalize_forward(x) for x in prof.get("forwards") or []) if f]
+    for key in ("host", "ssh_user", "ssh_key", "remote_workdir", "jump"):
         prof[key] = str(prof.get(key) or "").strip()
     host, port = clean_host(prof["host"])
     prof["host"] = host
     if port:
         prof["ssh_port"] = port
     return prof
+
+
+def normalize_forward(raw: Any) -> dict[str, Any] | None:
+    """Port-Weiterleitung: 127.0.0.1:lport auf diesem PC → host:rport, vom Server aus gesehen."""
+    if not isinstance(raw, dict):
+        return None
+    lport, rport = _as_int(raw.get("lport"), 0), _as_int(raw.get("rport"), 0)
+    host = str(raw.get("host") or "127.0.0.1").strip()
+    if not (0 < lport < 65536 and 0 < rport < 65536) or not host or any(c.isspace() for c in host):
+        return None
+    return {"name": str(raw.get("name") or "").strip() or f"{host}:{rport}", "lport": lport, "host": host, "rport": rport,
+            "auto": bool(raw.get("auto", False))}
+
+
+JUMP_MAX = 3
+
+
+def with_jump(name: str, profiles: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Profil mit eingesetztem Sprungserver: ``_jump`` = (Name, Profil). Ein fehlendes Profil oder ein Kreis ist ein
+    Fehler – die Verbindung darf nie still am Sprungserver vorbei direkt aufgebaut werden."""
+    seen: list[str] = []
+
+    def build(n: str) -> dict[str, Any]:
+        if n not in profiles:
+            raise ValueError(tr("Den Sprungserver „{0}“ gibt es nicht mehr – bitte im Profil prüfen.", n))
+        if n in seen or len(seen) > JUMP_MAX:
+            raise ValueError(tr("Die Sprungserver verweisen im Kreis aufeinander: {0}", " → ".join(seen + [n])))
+        seen.append(n)
+        prof = dict(profiles[n])
+        if prof.get("jump"):
+            prof["_jump"] = (prof["jump"], build(prof["jump"]))
+        return prof
+
+    return build(name)
 
 
 def clean_host(raw: str) -> tuple[str, int | None]:
@@ -257,6 +303,12 @@ def rename_profile_in_pairs(pairs: list[dict[str, Any]], old: str, new: str) -> 
     return n
 
 
+def rename_profile_in_jumps(profiles: dict[str, dict[str, Any]], old: str, new: str) -> None:
+    for p in profiles.values():
+        if p.get("jump") == old:
+            p["jump"] = new
+
+
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(value)
@@ -272,6 +324,8 @@ def effective_key_path(profile: dict[str, Any]) -> Path:
 class AppConfig:
     def __init__(self, data: dict[str, Any]):
         self.data = data
+        self.frozen = False            # nach einem Import: nichts mehr schreiben, das Programm startet gleich neu
+        self.repaired = ""             # gesetzt, wenn die Datei beschädigt war: Hinweis für den Benutzer
 
     # --- Laden / Speichern -------------------------------------------------
     @classmethod
@@ -281,12 +335,25 @@ class AppConfig:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 return cls(cls._normalize(raw))
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError, TypeError):
                 broken = path.with_name("profiles.defekt.json")
                 try:
                     path.replace(broken)
                 except OSError:
                     pass
+                from . import configbackup
+                saved = configbackup.newest()
+                cfg = cls(cls._normalize(saved[0] if saved else cls._migrate_legacy()))
+                if saved:
+                    note = tr("Die Einstellungsdatei war beschädigt. Wiederhergestellt ist der Stand vom {0}.", saved[1])
+                elif cfg.profiles:
+                    note = tr("Die Einstellungsdatei war beschädigt und es gibt keine Kopie davon. Übernommen sind die Profile aus der alten "
+                              "Datei von Version 5 – bitte prüfen.")
+                else:
+                    note = tr("Die Einstellungsdatei war beschädigt und es gibt keine Kopie davon – der Commander startet leer.")
+                cfg.repaired = note + "\n\n" + tr("Die beschädigte Datei liegt noch hier: {0}", broken)
+                cfg.save()
+                return cfg
         cfg = cls(cls._normalize(cls._migrate_legacy()))
         cfg.save()
         return cfg
@@ -346,8 +413,12 @@ class AppConfig:
         return {"profiles": profiles, "custom_commands": cmds, "active_profile": old.get("active_profile", "")}
 
     def save(self) -> None:
+        if self.frozen:
+            return
         data = json.dumps(self.data, indent=2, ensure_ascii=False).encode("utf-8")
         paths.write_private(paths.profiles_file(), data)
+        from . import configbackup
+        configbackup.daily()
 
     # --- Zugriff -------------------------------------------------------------
     @property

@@ -7,7 +7,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QTableWidget,
+    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -16,7 +16,8 @@ from ..serverinfo import (
     CRITICAL_UNITS, ENABLED_TEXT, NO_SYSTEMD, parse_services, service_command, service_log_command, service_state,
     services_command, USER_ENV,
 )
-from .theme import GREEN, GREY, RED, YELLOW, button, fmt_bytes
+from .msgbox import QMessageBox, plain
+from .theme import GREEN, GREY, RED, YELLOW, button, css, fmt_bytes
 
 COLUMNS = [tr("Dienst"), tr("Zustand"), tr("Startet mit"), "RAM", tr("Beschreibung")]
 COLORS = {"ok": GREEN, "warn": YELLOW, "crit": RED, "off": GREY}
@@ -87,6 +88,7 @@ class ServicesTab(QWidget):
         self.table.customContextMenuRequested.connect(self._context)
         v.addWidget(self.table)
         self.info = QLabel("")
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setStyleSheet(f"color: {GREY};")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
@@ -171,7 +173,7 @@ class ServicesTab(QWidget):
                 it = QTableWidgetItem(self.main.masker.text(val))
                 if c == 0:
                     it.setData(Qt.ItemDataRole.UserRole, u["id"])
-                    it.setToolTip(self.main.masker.text(u["path"] or u["id"]))
+                    it.setToolTip(plain(self.main.masker.text(u["path"] or u["id"])))
                 if c == 1:
                     it.setForeground(QColor(COLORS[level]))
                     it.setToolTip((tr("seit {0}", u['since']) if u["since"] else "") +
@@ -284,7 +286,7 @@ class ServicesTab(QWidget):
             view = QPlainTextEdit(self.main.masker.text((r[1] or r[2]).strip()))
             view.setReadOnly(True)
             view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-            view.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace; background-color: #14161a;")
+            view.setStyleSheet(css("font-family: Consolas, 'DejaVu Sans Mono', monospace; background-color: #14161a;"))
             lay.addWidget(view)
             dlg.exec()
 

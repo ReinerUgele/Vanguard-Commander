@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.md)
 
-# Vanguard Commander 6.6.0 Beta 2
+# Vanguard Commander 6.7.0 Beta 2
 
 Fernverwaltung für Linux-Server und NAS-Geräte: Dateien, Ordner-Sync, Sicherungen, Docker und Compose, Dienste
 (systemd), Firewall, Live-Logs, Server-Status, mehrere SSH-Terminals.
@@ -147,6 +147,15 @@ Die Quelle wird je Datei erst gelöscht, wenn sie vollständig angekommen ist.
 in den Zielordner wechseln, **Strg+V**. Das erledigt der Server selbst – nichts läuft durchs Netz. Verschieben auf
 derselben Platte ist sofort fertig, beim Kopieren zeigt das Fenster Fortschritt und Restzeit.
 
+**🖼️ Bildvorschau:** Doppelklick, Leertaste oder F3 auf ein Bild öffnet die Vorschau – lokal und direkt auf dem Server. Mit ← und →
+blätterst du durch alle Bilder des Ordners (in der angezeigten Reihenfolge), Mausrad oder + / − zoomen, `1` zeigt 100 %, `0` passt ein,
+`F11` füllt den Bildschirm. Angezeigt werden JPEG, PNG, GIF und WebP (auch animiert), TIFF (auch 16 Bit), BMP und **RAW-Dateien** der
+meisten Kameras (CR3, CR2, NEF, ARW, DNG, RAF, ORF, RW2 …). Aus RAW-Dateien wird das eingebettete JPEG gezeigt, nicht selbst
+entwickelt; vom Server kommt dafür meist weniger als 1 MB, die volle Größe erst beim Hineinzoomen.
+
+**🔐 Rechte und Besitzer**, **🗜️ Packen** und **📦 Entpacken** stehen im Rechtsklick-Menü der Server-Seite. Entpackt wird immer in einen
+neuen Ordner, vorhandene Dateien werden nie überschrieben.
+
 ## Ordner synchronisieren
 
 Im Reiter **🔁 Sync** – oder per **Rechtsklick → „Ordner synchronisieren mit …“** im Dateien-Reiter – verbindest du
@@ -269,19 +278,44 @@ wird der Befehl auf dem Server beendet.
 Solange eine Verbindung besteht, zeigt die Kopfzeile alle 5 s **CPU, RAM, Platte (/) und Last**.
 Grün heißt in Ordnung, gelb bedeutet ab 75 %, rot ab 90 %. Die Abfrage nur liest und braucht kein root.
 
+## Reiter „🩺 Server“
+
+* **📈 Verlauf:** Kurven für CPU, RAM, Platte und Last (bis 30 Tage), gespeichert nur auf deinem Rechner (`verlauf.sqlite`). Aufgezeichnet
+  wird, solange der Commander läuft und verbunden ist – lückenlos mit **„Im Hintergrund überwachen“** im Profil.
+* **🛡️ Sicherheits-Check:** liest SSH-Einstellungen, offene Ports, Firewall, Updates, Konten und Zertifikate und nennt die Abhilfe.
+  Er ändert nichts und ersetzt keine vollständige Prüfung.
+* **⏰ Cronjobs:** alle Cronjobs in Worten mit dem nächsten Lauf; anlegen, bearbeiten, ausschalten, sofort ausführen.
+* **🗄️ Datenbanken:** saubere Dumps von PostgreSQL, MySQL/MariaDB und MongoDB (auch in Containern) sowie SQLite, sofort oder regelmäßig.
+* **🔌 Weiterleitungen:** Dienste des Servers auf deinem PC erreichbar machen (wie `ssh -L`), nur für diesen PC.
+
+**Warnungen:** Platte voll, Container abgestürzt, überwachter Server nicht erreichbar, Sicherung überfällig – als Meldung und als
+⚠️-Knopf oben. Grenzen und Aus-Schalter: Einstellungen → Allgemein.
+
+## Sprungserver, SSH-Konfiguration, mehrere Server
+
+Im Profil lässt sich ein anderes Profil als **Sprungserver** wählen (wie `ProxyJump`). **➕ Neu → Aus SSH-Konfiguration** übernimmt
+Einträge aus `~/.ssh/config`. **🖧 Auf mehreren Servern …** in der Seitenleiste führt einen Befehl auf allen angekreuzten Servern aus.
+
+## Einstellungen sichern
+
+Der Commander hebt jeden Tag eine Kopie der Einstellungen auf (14 Tage, Ordner `sicherungen`) und stellt sie wieder her, falls die Datei
+beschädigt ist. **Einstellungen → Allgemein → Exportieren** schreibt Profile, Sync-Paare, Befehle, bekannte Server und den weiterhin
+verschlüsselten Tresor in eine Datei. Private SSH-Schlüssel sind nicht dabei.
+
 ## Tastenkürzel (F1 im Programm zeigt die Übersicht)
 
 | Taste | Wirkung |
 |---|---|
 | Strg+K / Strg+Umschalt+K | Verbinden / Trennen |
 | Strg+P | Profil wählen |
-| Strg+1 … 7, Strg+Bild↑/↓ | Reiter wechseln (auch aus dem Terminal heraus) |
+| Strg+1 … 8, Strg+Bild↑/↓ | Reiter wechseln (auch aus dem Terminal heraus) |
 | Strg+, | Einstellungen |
 | Strg+Umschalt+P | Datenschutz-Modus 🕶️ ein/aus |
 | F5 | Aktualisieren |
 | Tab | Dateien: zwischen lokal und Server wechseln |
 | Enter / Rücktaste / Alt+↑ | Öffnen / eine Ebene höher |
 | F2 | Umbenennen (überschreibt nie) |
+| Leertaste / F3 | Bildvorschau |
 | F4 / Umschalt+F4 | Im Editor öffnen / neue Datei |
 | Strg+→ / Strg+← | Hochladen (links → Server) / Herunterladen (Server → links) |
 | F6 | Auswahl zur anderen Seite übertragen |
@@ -397,6 +431,11 @@ vanguard_commander/
                               relay.py (Sicherung von Server zu Server)
   i18n.py  lang/en.py         Sprache: tr() für die Oberfläche, tr_msg() für Meldungen von Sync-Kern und Daemon
   autostart.py  updates.py    Mit dem Rechner starten, Hinweis auf neue Versionen
+  imagefile.py                Bildvorschau: eingebettete JPEGs in RAW-Dateien, EXIF
+  archive.py  cron.py  dbdump.py  seccheck.py   Befehle für Archive, Cronjobs, Dumps und den Sicherheits-Check
+  monitor.py  history.py      Warnungen und Verlauf
+  forwards.py  sshconfig.py   Port-Weiterleitung, Import aus ~/.ssh/config
+  configbackup.py             Einstellungen sichern und wiederherstellen
   presets.py                  Vorlagen für eigene Buttons
   serverinfo.py               Server-Status, Docker-, Compose- und systemd-Befehle samt Auswertung (ohne Qt, testbar)
   termfilter.py               Rahmen-/Linienzeichen fürs Terminal
